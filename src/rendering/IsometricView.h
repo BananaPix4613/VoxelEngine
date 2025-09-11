@@ -250,7 +250,7 @@ namespace VoxelEngine
 
 		private:
 			std::vector<ZoomLevel> levels;
-			int currentLevel = 0;
+			mutable int currentLevel = 0;
 
 		public:
 			ZoomLevelManager();
