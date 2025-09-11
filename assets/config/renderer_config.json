@@ -1,0 +1,11 @@
+{
+  "forward_plus": {
+    "tile_size": 16,
+    "max_lights_per_tile": 256,
+    "z_slices": 16
+  },
+  "shadows": {
+    "cascade_count": 4,
+    "shadow_map_size": 2048
+  }
+}

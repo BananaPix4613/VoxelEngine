@@ -1,0 +1,9 @@
+/.vs
+/packages
+/third_party
+/vcpkg_installed
+/VoxelEngine
+/x64
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
