@@ -224,9 +224,11 @@ namespace VoxelEngine
 			void workerThread();
 
 			// Update load queues based on view
+			void updateLoadQueues();
 			void queueLoadRequest(const ChunkPos& pos, bool isUnload);
 
 			// Task submission
+			void submitPendingTasks();
 			void submitLoadTask(const ChunkPos& pos);
 			void submitUnloadTask(const ChunkPos& pos);
 
@@ -251,6 +253,9 @@ namespace VoxelEngine
 
 			// Diamond pattern loading for isometric
 			std::vector<ChunkPos> getChunksInDiamond(const ChunkPos& center, int radius) const;
+
+			// Memory limit enforcement
+			void enforceMemoryLimits();
 		};
 
 		// ============================================================================
