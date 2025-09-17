@@ -90,6 +90,16 @@ namespace VoxelEngine
 			return m_stream.good() ? size : 0;
 		}
 
+		bool ReadLine(std::string& line) override
+		{
+			if (!m_stream.is_open()) return false;
+			if (std::getline(m_stream, line))
+			{
+				return true;
+			}
+			return false;
+		}
+
 		void Seek(int64_t offset, FileSeek from) override
 		{
 			if (!m_stream.is_open()) return;

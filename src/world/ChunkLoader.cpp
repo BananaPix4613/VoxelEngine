@@ -11,58 +11,6 @@ namespace VoxelEngine
 	{
 
 		// ============================================================================
-		// FlatWorldGenerator Implementation
-		// ============================================================================
-
-		void FlatWorldGenerator::generateChunk(Chunk* chunk)
-		{
-			if (!chunk) return;
-
-			const ChunkPos& pos = chunk->getPosition();
-
-			// Calculate world Y coordinate for this chunk
-			int worldYStart = pos.y * CHUNK_SIZE;
-			int worldYEnd = worldYStart + CHUNK_SIZE;
-
-			// Simple noise for variation using chunk position as seed
-			std::mt19937 rng(pos.x * 73856093 ^ pos.z * 19349663 ^ pos.y * 83492791);
-			std::uniform_int_distribution<int> heightVariation(-2, 2);
-
-			// Generate voxels
-			for (int localY = 0; localY < CHUNK_SIZE; ++localY)
-			{
-				int worldY = worldYStart + localY;
-
-				for (int localX = 0; localX < CHUNK_SIZE; ++localX)
-				{
-					for (int localZ = 0; localZ < CHUNK_SIZE; ++localZ)
-					{
-						LocalPos localPos(localX, localY, localZ);
-						VoxelType voxelType = VoxelTypes::AIR;
-
-						// Add some height variation
-						int adjustedGroundLevel = groundLevel + heightVariation(rng);
-
-						if (worldY < adjustedGroundLevel - 1)
-						{
-							voxelType = groundType;
-						}
-						else if (worldY == adjustedGroundLevel - 1)
-						{
-							voxelType = surfaceType;
-						}
-
-						chunk->setVoxel(localPos, voxelType);
-					}
-				}
-			}
-
-			// Mark chunk as generated and clean
-			chunk->setFlag(Chunk::GENERATED);
-			chunk->clearFlag(Chunk::DIRTY_MESH);
-		}
-
-		// ============================================================================
 		// ChunkLoader Implementation  
 		// ============================================================================
 
@@ -84,7 +32,7 @@ namespace VoxelEngine
 			// Initialize view tracking
 			if (view)
 			{
-				Vec2 center = view->getCenter();
+				glm::vec2 center = view->getCenter();
 				lastViewCenter = ChunkPos(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
 										  static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
 										  static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
@@ -121,7 +69,7 @@ namespace VoxelEngine
 			if (!view || !storage || isPaused.Load()) return;
 
 			// Check if view has changed significantly
-			Vec2 currentCenter = view->getCenter();
+			glm::vec2 currentCenter = view->getCenter();
 			float currentZoom = view->getZoom();
 
 			ChunkPos currentViewCenter(static_cast<int32_t>(currentCenter.x) >> CHUNK_SIZE_SHIFT,
@@ -152,7 +100,7 @@ namespace VoxelEngine
 		{
 			if (!view) return;
 
-			Vec2 center = view->getCenter();
+			glm::vec2 center = view->getCenter();
 			ChunkPos viewCenter(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
@@ -296,7 +244,7 @@ namespace VoxelEngine
 			processUnloadRequest(pos);
 		}
 
-		void ChunkLoader::processUnloadRequest(const ChunkPos& pos)
+		void ChunkLoader::processLoadRequest(const ChunkPos& pos)
 		{
 			auto startTime = std::chrono::high_resolution_clock::now();
 
@@ -412,7 +360,7 @@ namespace VoxelEngine
 		{
 			if (!view) return 1000.0f; // Low priority if no view
 
-			Vec2 center = view->getCenter();
+			glm::vec2 center = view->getCenter();
 			ChunkPos viewCenter(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
@@ -456,7 +404,7 @@ namespace VoxelEngine
 			// Check if within load distance
 			if (!view) return false;
 
-			Vec2 center = view->getCenter();
+			glm::vec2 center = view->getCenter();
 			ChunkPos viewCenter(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
@@ -468,7 +416,7 @@ namespace VoxelEngine
 		{
 			if (!view) return true;
 
-			Vec2 center = view->getCenter();
+			glm::vec2 center = view->getCenter();
 			ChunkPos viewCenter(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
@@ -636,6 +584,19 @@ namespace VoxelEngine
 				}
 			}
 		}
+
+		ChunkLoader::StatsSnapshot ChunkLoader::getStatsSnapshot()
+		{
+			StatsSnapshot snapshot;
+			snapshot.chunksLoaded = stats.chunksLoaded.Load();
+			snapshot.chunksUnloaded = stats.chunksUnloaded.Load();
+			snapshot.chunksGenerated = stats.chunksGenerated.Load();
+			snapshot.chunksInQueue = stats.chunksInQueue.Load();
+			snapshot.averageLoadTime = stats.averageLoadTime.Load();
+			snapshot.averageGenerateTime = stats.averageGenerateTime.Load();
+			return snapshot;
+		}
+
 
 		size_t ChunkLoader::getLoadedChunkCount() const
 		{

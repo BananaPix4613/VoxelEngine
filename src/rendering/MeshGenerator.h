@@ -4,6 +4,7 @@
 #include <vector>
 #include <memory>
 #include <array>
+#include <bgfx/bgfx.h>
 
 namespace VoxelEngine
 {
@@ -52,7 +53,7 @@ namespace VoxelEngine
 			static uint32_t packNormal(float x, float y, float z);
 
 			// Unpack normal from uint32_t
-			static Vec3 unpackNormal(uint32_t packed);
+			static glm::vec3 unpackNormal(uint32_t packed);
 		};
 
 		// Face directions
@@ -161,14 +162,27 @@ namespace VoxelEngine
 				chunkVersion = version;
 			}
 
+			uint32_t getVersion() const
+			{
+				return chunkVersion;
+			}
+
 			// Get statistics
 			uint32_t getTriangleCount() const
 			{
 				return totalTriangles;
 			}
+			void setTriangleCount(uint32_t triangleCount)
+			{
+				totalTriangles = triangleCount;
+			}
 			uint32_t getVertexCount() const
 			{
 				return totalVertices;
+			}
+			void setVertexCount(uint32_t vertexCount)
+			{
+				totalVertices = vertexCount;
 			}
 			size_t getMemoryUsage() const;
 
@@ -313,6 +327,9 @@ namespace VoxelEngine
 			const VoxelStorage* storage;
 			Config config;
 
+			// VoxelVertex layout singleton
+			static bgfx::VertexLayout s_vertexLayout;
+
 			// Meshing strategies
 			std::unique_ptr<SimpleMesher> simpleMesher;
 			std::unique_ptr<GreedyMesher> greedyMesher;
@@ -333,6 +350,11 @@ namespace VoxelEngine
 		public:
 			MeshGenerator(const VoxelStorage* storage, const Config& config = Config());
 			~MeshGenerator() = default;
+
+			// ========== Reference Getters ==========
+
+			// VoxelVertex layout getter
+			static const bgfx::VertexLayout& getVertexLayout();
 
 			// ========== Mesh Generation ==========
 

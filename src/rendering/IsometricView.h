@@ -21,11 +21,17 @@ namespace VoxelEngine
 			struct Config
 			{
 				// Isometric angles (in radians)
-				float yaw = -45.0f * (3.14159f / 180.0f);    // -45 degrees
-				float pitch = 30.0f * (3.14159f / 180.0f);   // 30 degrees (arctan(1/sqrt(2)) for true isometric
+				float angle = 45.0f;   // 45 degrees
+				float yaw = -45.0f;    // -45 degrees
+				float pitch = 30.0f;   // 30 degrees (arctan(1/sqrt(2)) for true isometric
+
+				// Chunk render distance
+				int renderDistance = 6;
 
 				// Orthographic projection settings
-				float viewWidth = 40.0f;    // Width of view in world units at zoom 1.0
+				//float viewWidth = 64.0f;  // Width of view in world units at zoom 1.0
+				float orthoLeft, orthoRight;
+				float orthoBottom, orthoTop;
 				float nearPlane = -1000.0f; // Far negative for isometric
 				float farPlane = 1000.0f;
 
@@ -46,15 +52,15 @@ namespace VoxelEngine
 			// View state
 			struct ViewState
 			{
-				Vec2 centerWorld;      // World position at screen center (X, Z)
+				glm::vec2 centerWorld; // World position at screen center (X, Z)
 				float viewY;           // Y level we're looking at
 				float zoom;            // Current zoom level (1.0 = default)
 
-				// Computed matrices (cached per frame)
-				Mat4 viewMatrix;
-				Mat4 projMatrix;
-				Mat4 viewProjMatrix;
-				Mat4 invViewProjMatrix;
+				// Computed matrices
+				glm::mat4 viewMatrix;
+				glm::mat4 projMatrix;
+				bool viewDirty = true;
+				bool projDirty = true;
 
 				// Viewport info
 				int width;
@@ -71,7 +77,7 @@ namespace VoxelEngine
 			bool frustumDirty = true;
 
 			// Smooth movement
-			Vec2 targetCenter;
+			glm::vec2 targetCenter;
 			float targetZoom;
 			float targetY;
 			bool smoothingEnabled = true;
@@ -84,7 +90,7 @@ namespace VoxelEngine
 
 			// Set view center in world coordinates
 			void setCenter(float worldX, float worldZ);
-			void setCenter(const Vec2& worldPos)
+			void setCenter(const glm::vec2& worldPos)
 			{
 				setCenter(worldPos.x, worldPos.y);
 			}
@@ -102,31 +108,34 @@ namespace VoxelEngine
 			void pan(float deltaX, float deltaZ);
 			void panScreen(float screenDX, float screenDY);
 
+			// Rotation
+			void rotate(int steps);
+
 			// Update view (call once per frame for smooth movement)
 			void update(float deltaTime);
 
 			// ========== Coordinate Conversions ==========
 
 			// Convert world position to screen coordinates
-			Vec2 worldToScreen(const Vec3& worldPos) const;
-			Vec2 worldToScreen(float x, float y, float z) const
+			glm::vec2 worldToScreen(const glm::vec3& worldPos) const;
+			glm::vec2 worldToScreen(float x, float y, float z) const
 			{
-				return worldToScreen(Vec3(x, y, z));
+				return worldToScreen(glm::vec3(x, y, z));
 			}
 
 			// Convert screen to world ray (for picking)
-			Ray screenToWorldRay(const Vec2& screenPos) const;
+			Ray screenToWorldRay(const glm::vec2& screenPos) const;
 
 			// Get world position at screen point and Y level
-			Vec3 screenToWorld(const Vec2& screenPos, float atY) const;
+			glm::vec3 screenToWorld(const glm::vec2& screenPos, float atY);
 
 			// Convert chunk position to screen (for culling)
-			Vec2 chunkToScreen(const ChunkPos& chunk) const;
+			glm::vec2 chunkToScreen(const ChunkPos& chunk) const;
 
 			// ========== Visibility Testing ==========
 
 			// Check if point is visible
-			bool isPointVisible(const Vec3& worldPos) const;
+			bool isPointVisible(const glm::vec3& worldPos) const;
 
 			// Check if chunk is visible (diamond pattern for isometric)
 			bool isChunkVisible(const ChunkPos& chunk) const;
@@ -146,28 +155,25 @@ namespace VoxelEngine
 			int getChunkLOD(const ChunkPos& chunk) const;
 
 			// Get render distance for current zoom
-			float getRenderDistance() const;
+			int getRenderDistance() const;
 
 			// Should use raymarching for this chunk?
 			bool shouldRaymarch(const ChunkPos& chunk) const;
 
 			// ========== Matrix Access ==========
 
-			const Mat4& getViewMatrix() const
+			const glm::mat4& getViewMatrix() const
 			{
 				return state.viewMatrix;
 			}
-			const Mat4& getProjectionMatrix() const
+			const glm::mat4& getProjectionMatrix() const
 			{
 				return state.projMatrix;
 			}
-			const Mat4& getViewProjectionMatrix() const
-			{
-				return state.viewProjMatrix;
-			}
 
 			// Rebuild matrices (called automatically when view changes)
-			void updateMatrices();
+			void updateViewMatrix();
+			void updateProjMatrix();
 
 			// ========== Configuration ==========
 
@@ -177,7 +183,7 @@ namespace VoxelEngine
 			}
 			void setConfig(const Config& cfg)
 			{
-				config = cfg; updateMatrices();
+				config = cfg;
 			}
 
 			// Screen size (affects projection)
@@ -199,7 +205,7 @@ namespace VoxelEngine
 			{
 				return state;
 			}
-			Vec2 getCenter() const
+			glm::vec2 getCenter() const
 			{
 				return state.centerWorld;
 			}
@@ -284,7 +290,7 @@ namespace VoxelEngine
 			const IsometricView* view;
 
 			// Cached values for current frame
-			mutable Vec2 viewCenter;
+			mutable glm::vec2 viewCenter;
 			mutable float viewZoom;
 			mutable float diamondRadius;
 			mutable bool cacheValid = false;

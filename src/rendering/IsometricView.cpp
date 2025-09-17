@@ -17,7 +17,7 @@ namespace VoxelEngine
 		IsometricView::IsometricView(const Config& cfg) : config(cfg)
 		{
 			// Initialize state
-			state.centerWorld = Vec2(0.0f, 0.0f);
+			state.centerWorld = glm::vec2(0.0f, 0.0f);
 			state.viewY = 0.0f;
 			state.zoom = 1.0f;
 			state.width = config.screenWidth;
@@ -28,40 +28,53 @@ namespace VoxelEngine
 			targetCenter = state.centerWorld;
 			targetZoom = state.zoom;
 			targetY = state.viewY;
-
-			updateMatrices();
 		}
 
 		// ========== View Control ==========
 
 		void IsometricView::setCenter(float worldX, float worldZ)
 		{
-			targetCenter = Vec2(worldX, worldZ);
+			if (state.viewDirty) updateViewMatrix();
+			if (state.projDirty) updateProjMatrix();
+
+			targetCenter = glm::vec2(worldX, worldZ);
 			if (!smoothingEnabled)
 			{
 				state.centerWorld = targetCenter;
-				updateMatrices();
 			}
+
+			state.viewDirty = true;
+			frustumDirty = true;
 		}
 
 		void IsometricView::setViewY(float y)
 		{
+			if (state.viewDirty) updateViewMatrix();
+			if (state.projDirty) updateProjMatrix();
+
 			targetY = std::clamp(y, config.minWorldY, config.maxWorldY);
 			if (!smoothingEnabled)
 			{
 				state.viewY = targetY;
-				updateMatrices();
 			}
+
+			state.viewDirty = true;
+			frustumDirty = true;
 		}
 
 		void IsometricView::setZoom(float zoom)
 		{
+			if (state.viewDirty) updateViewMatrix();
+			if (state.projDirty) updateProjMatrix();
+
 			targetZoom = std::clamp(zoom, config.minZoom, config.maxZoom);
 			if (!smoothingEnabled)
 			{
 				state.zoom = targetZoom;
-				updateMatrices();
 			}
+
+			state.viewDirty = true;
+			frustumDirty = true;
 		}
 
 		void IsometricView::zoomIn(float amount)
@@ -76,28 +89,41 @@ namespace VoxelEngine
 
 		void IsometricView::zoomTo(float targetZoom, bool immediate)
 		{
+			if (state.viewDirty) updateViewMatrix();
+			if (state.projDirty) updateProjMatrix();
+
 			this->targetZoom = std::clamp(targetZoom, config.minZoom, config.maxZoom);
 			if (immediate || !smoothingEnabled)
 			{
 				state.zoom = this->targetZoom;
-				updateMatrices();
 			}
+
+			state.viewDirty = true;
+			frustumDirty = true;
 		}
 
 		void IsometricView::pan(float deltaX, float deltaZ)
 		{
-			targetCenter = targetCenter + Vec2(deltaX, deltaZ);
+			if (state.viewDirty) updateViewMatrix();
+			if (state.projDirty) updateProjMatrix();
+
+			float rad = glm::radians(config.angle);
+			//targetCenter = targetCenter + glm::vec2(deltaX, deltaZ);
+			targetCenter.x += deltaX * cos(rad) - deltaZ * sin(rad);
+			targetCenter.y += deltaX * sin(rad) + deltaZ * cos(rad);
 			if (!smoothingEnabled)
 			{
 				state.centerWorld = targetCenter;
-				updateMatrices();
 			}
+
+			state.viewDirty = true;
+			frustumDirty = true;
 		}
 
 		void IsometricView::panScreen(float screenDX, float screenDY)
 		{
 			// Convert screen delta to world delta at current zoom
-			float worldScale = config.viewWidth / state.zoom / state.width;
+			float worldScale = state.zoom / state.width;
 
 			// Account for isometric projection - screen movement isn't 1:1 with world movement
 			float cosYaw = std::cos(config.yaw);
@@ -109,18 +135,25 @@ namespace VoxelEngine
 			pan(worldDX, worldDZ);
 		}
 
+		void IsometricView::rotate(int steps)
+		{
+			config.angle += static_cast<float>(steps) * 90.0f;
+			config.angle = fmod(config.angle, 360.0f);
+			if (config.angle < 0) config.angle += 360.0f;
+
+			state.viewDirty = true;
+			frustumDirty = true;
+		}
+
 		void IsometricView::update(float deltaTime)
 		{
-			bool changed = false;
-
 			if (smoothingEnabled)
 			{
 				// Smooth center movement
-				Vec2 centerDiff = targetCenter - state.centerWorld;
-				if (centerDiff.lengthSquared() > 0.001f)
+				glm::vec2 centerDiff = targetCenter - state.centerWorld;
+				if (centerDiff.length() ^ 2 > 0.001f)
 				{
 					state.centerWorld = state.centerWorld + centerDiff * smoothingFactor;
-					changed = true;
 				}
 
 				// Smooth zoom
@@ -128,7 +161,6 @@ namespace VoxelEngine
 				if (std::abs(zoomDiff) > 0.001f)
 				{
 					state.zoom += zoomDiff * smoothingFactor;
-					changed = true;
 				}
 
 				// Smooth Y level
@@ -136,51 +168,63 @@ namespace VoxelEngine
 				if (std::abs(yDiff) > 0.001f)
 				{
 					state.viewY += yDiff * smoothingFactor;
-					changed = true;
 				}
-			}
-
-			if (changed)
-			{
-				updateMatrices();
 			}
 		}
 
 		// ========== Coordinate Conversions ==========
 
-		Vec2 IsometricView::worldToScreen(const Vec3& worldPos) const
+		glm::vec2 IsometricView::worldToScreen(const glm::vec3& worldPos) const
 		{
-			Vec4 clipPos = state.viewProjMatrix * Vec4(worldPos, 1.0f);
+			glm::vec4 clipPos = state.projMatrix * state.viewMatrix * glm::vec4(worldPos, 1.0f);
+			glm::vec3 ndc = glm::vec3(clipPos.x / clipPos.w, clipPos.y / clipPos.w, clipPos.z / clipPos.w);
 
 			// Convert from NDC to screen coordinates
-			float screenX = (clipPos.x + 1.0f) * 0.5f * state.width;
-			float screenY = (1.0f - clipPos.y) * 0.5f * state.height; // Flip Y for screen coordinates
+			float screenX = (ndc.x + 1.0f) * 0.5f * state.width;
+			float screenY = (1.0f - ndc.y) * 0.5f * state.height; // Flip Y for screen coordinates
 
-			return Vec2(screenX, screenY);
+			return glm::vec2(screenX, screenY);
 		}
-
-		Ray IsometricView::screenToWorldRay(const Vec2& screenPos) const
+		
+		Ray IsometricView::screenToWorldRay(const glm::vec2& screenPos) const
 		{
 			// Convert screen to NDC
 			float ndcX = (screenPos.x / state.width) * 2.0f - 1.0f;
 			float ndcY = 1.0f - (screenPos.y / state.height) * 2.0f;
 
-			// For orthographic projection, ray direction is constant
-			Vec3 rayDir = Vec3(
-				std::sin(config.yaw) * std::cos(config.pitch),
-				-std::sin(config.pitch),
-				std::cos(config.yaw) * std::cos(config.pitch)
+			// For orthographic projection, ray direction is constant and points from camera to target
+			glm::vec3 target = glm::vec3(state.centerWorld.x, state.viewY, state.centerWorld.y);
+
+			// Calculate camera position (same as in updateMatrices)
+			float distance = 50.0f;
+			glm::vec3 offset = glm::vec3(
+				distance * std::cos(config.yaw) * std::cos(config.pitch),
+				distance * std::sin(config.pitch),
+				distance * std::sin(config.yaw) * std::cos(config.pitch)
 			);
 
+			glm::vec3 eye = glm::vec3(
+				state.centerWorld.x + offset.x,
+				state.viewY + offset.y,
+				state.centerWorld.y + offset.z
+			);
+
+			glm::vec3 rayDir = target - eye;
+			float len = rayDir.length();
+			if (len > 0) rayDir = rayDir * (1.0f / len); // Normalize
+
 			// Calculate ray origin using inverse projection
-			Vec4 nearPoint = state.invViewProjMatrix * Vec4(ndcX, ndcY, -1.0f, 1.0f);
-			Vec3 rayOrigin = Vec3(nearPoint.x, nearPoint.y, nearPoint.z);
+			glm::vec4 nearPoint = glm::inverse(state.projMatrix * state.viewMatrix) * glm::vec4(ndcX, ndcY, -1.0f, 1.0f);
+			glm::vec3 rayOrigin = glm::vec3(nearPoint.x, nearPoint.y, nearPoint.z);
 
 			return Ray(rayOrigin, rayDir);
 		}
 
-		Vec3 IsometricView::screenToWorld(const Vec2& screenPos, float atY) const
+		glm::vec3 IsometricView::screenToWorld(const glm::vec2& screenPos, float atY)
 		{
+			if (state.viewDirty) updateViewMatrix();
+			if (state.projDirty) updateProjMatrix();
+
 			Ray ray = screenToWorldRay(screenPos);
 
 			// Intersect ray with plane at Y = atY
@@ -194,9 +238,9 @@ namespace VoxelEngine
 			return ray.pointAt(t);
 		}
 
-		Vec2 IsometricView::chunkToScreen(const ChunkPos& chunk) const
+		glm::vec2 IsometricView::chunkToScreen(const ChunkPos& chunk) const
 		{
-			Vec3 chunkCenter = Vec3(
+			glm::vec3 chunkCenter = glm::vec3(
 				chunk.x * CHUNK_SIZE + CHUNK_SIZE * 0.5f,
 				state.viewY,
 				chunk.z * CHUNK_SIZE + CHUNK_SIZE * 0.5f
@@ -206,56 +250,33 @@ namespace VoxelEngine
 
 		// ========== Visibility Testing ==========
 
-		bool IsometricView::isPointVisible(const Vec3& worldPos) const
+		bool IsometricView::isPointVisible(const glm::vec3& worldPos) const
 		{
-			Vec2 screenPos = worldToScreen(worldPos);
-			return screenPos.x >= 0 && screenPos.x < state.width &&
-				screenPos.y >= 0 && screenPos.y < state.height;
+			return frustum.containsPoint(worldPos);
 		}
 
 		bool IsometricView::isChunkVisible(const ChunkPos& chunk) const
 		{
 			// Use diamond distance for isometric culling
-			float distance = diamondDistance(chunk);
-			float maxDistance = getRenderDistance();
+			int distance = (int)std::ceil(diamondDistance(chunk) / CHUNK_SIZE);
+			int maxDistance = getRenderDistance();
 
 			if (distance > maxDistance) return false;
 
-			// Check if chunk center is roughly on screen
-			Vec2 screenPos = chunkToScreen(chunk);
-			float margin = CHUNK_SIZE * state.zoom; // Add margin for chunk size
-
-			return screenPos.x >= -margin && screenPos.x < state.width + margin &&
-				screenPos.y >= -margin && screenPos.y < state.height + margin;
+			// Check if chunk center is on screen
+			VoxelPos worldPos = chunk.toWorld();
+			glm::vec3 chunkPos = glm::vec3(worldPos.x, worldPos.y, worldPos.z);
+			return isPointVisible(chunkPos);
 		}
 
 		bool IsometricView::isBoxVisible(const AABB& box) const
 		{
-			// Test box corners against view frustum
-			Vec3 corners[8] = {
-				Vec3(box.min.x, box.min.y, box.min.z),
-				Vec3(box.max.x, box.min.y, box.min.z),
-				Vec3(box.min.x, box.max.y, box.min.z),
-				Vec3(box.max.x, box.max.y, box.min.z),
-				Vec3(box.min.x, box.min.y, box.max.z),
-				Vec3(box.max.x, box.min.y, box.max.z),
-				Vec3(box.min.x, box.max.y, box.max.z),
-				Vec3(box.max.x, box.max.y, box.max.z)
-			};
-
-			// Check if any corner is visible
-			for (const auto& corner : corners)
-			{
-				if (isPointVisible(corner)) return true;
-			}
-
-			return false;
+			return frustum.containsAABB(box);
 		}
 
 		void IsometricView::getVisibleChunkRange(ChunkPos& minChunk, ChunkPos& maxChunk) const
 		{
-			float distance = getRenderDistance();
-			int chunkRadius = static_cast<int>(std::ceil(distance / CHUNK_SIZE)) + 1;
+			int distance = getRenderDistance();
 
 			ChunkPos centerChunk = VoxelPos(
 				static_cast<int32_t>(state.centerWorld.x),
@@ -264,15 +285,15 @@ namespace VoxelEngine
 			).toChunk();
 
 			minChunk = ChunkPos(
-				centerChunk.x - chunkRadius,
+				centerChunk.x - distance,
 				std::max(centerChunk.y - 2, static_cast<int32_t>(config.minWorldY / CHUNK_SIZE)),
-				centerChunk.z - chunkRadius
+				centerChunk.z - distance
 			);
 
 			maxChunk = ChunkPos(
-				centerChunk.x + chunkRadius,
+				centerChunk.x + distance,
 				std::min(centerChunk.y + 2, static_cast<int32_t>(config.maxWorldY / CHUNK_SIZE)),
-				centerChunk.z + chunkRadius
+				centerChunk.z + distance
 			);
 		}
 
@@ -305,7 +326,7 @@ namespace VoxelEngine
 		int IsometricView::getChunkLOD(const ChunkPos& chunk) const
 		{
 			float distance = diamondDistance(chunk);
-			float baseDistance = config.viewWidth / state.zoom;
+			float baseDistance = state.zoom;
 
 			if (distance < baseDistance * 0.5f) return 0; // Full detail
 			if (distance < baseDistance * 1.0f) return 1; // Medium detail
@@ -313,13 +334,15 @@ namespace VoxelEngine
 			return 3; // Raymarched/very low detail
 		}
 
-		float IsometricView::getRenderDistance() const
+		int IsometricView::getRenderDistance() const
 		{
 			// Base distance scales with view width and zoom
-			float baseDistance = config.viewWidth / state.zoom;
+			//float baseDistance = state.zoom;
 
 			// Add padding for smooth transitions
-			return baseDistance * 1.5f;
+			//return baseDistance * 1.5f;
+
+			return config.renderDistance;
 		}
 
 		bool IsometricView::shouldRaymarch(const ChunkPos& chunk) const
@@ -329,66 +352,73 @@ namespace VoxelEngine
 
 		// ========== Matrix Management ==========
 
-		void IsometricView::updateMatrices()
+		void IsometricView::updateViewMatrix()
 		{
-			// Create isometric view matrix
-			Vec3 eye = Vec3(
-				state.centerWorld.x,
-				state.viewY + 100.0f, // Position camera above the view point
-				state.centerWorld.y
+			float rad = glm::radians(config.angle);
+			float pitchRad = glm::radians(config.pitch);
+			float distance = 150.0f;
+
+			glm::vec3 pos = glm::vec3(
+				state.centerWorld.x + distance * cos(rad) * cos(pitchRad),
+				state.viewY + distance * sin(pitchRad),
+				state.centerWorld.y + distance * sin(rad) * cos(pitchRad)
 			);
 
-			// Calculate look direction for isometric view
-			Vec3 lookDir = Vec3(
-				std::sin(config.yaw) * std::cos(config.pitch),
-				-std::sin(config.pitch),
-				std::cos(config.yaw) * std::cos(config.pitch)
+			state.viewMatrix = glm::lookAt(
+				pos,
+				glm::vec3(state.centerWorld.x, state.viewY, state.centerWorld.y),
+				glm::vec3(0, 1, 0)
 			);
 
-			Vec3 center = eye + lookDir;
-			Vec3 up = Vec3(0.0f, 1.0f, 0.0f);
+			state.viewDirty = false;
+		}
 
-			state.viewMatrix = Mat4::lookAt(eye, center, up);
+		void IsometricView::updateProjMatrix()
+		{
+			float halfHeight = state.zoom;
+			float halfWidth = halfHeight * state.aspect;
 
-			// Create orthographic projection scaled by zoom
-			float width = config.viewWidth / state.zoom;
-			float height = width / state.aspect;
+			// Store for frustum culling
+			config.orthoLeft = -halfWidth;
+			config.orthoRight = halfWidth;
+			config.orthoBottom = -halfHeight;
+			config.orthoTop = halfHeight;
 
-			state.projMatrix = Mat4::orthographic(
-				-width * 0.5f, width * 0.5f,
-				-height * 0.5f, height * 0.5f,
+			state.projMatrix = glm::ortho(
+				-halfWidth, halfWidth,
+				-halfHeight, halfHeight,
 				config.nearPlane, config.farPlane
 			);
 
-			// Combine matrices
-			state.viewProjMatrix = state.projMatrix * state.viewMatrix;
-			state.invViewProjMatrix = state.viewProjMatrix.inverse();
-
-			// Mark frustum as dirty
-			frustumDirty = true;
+			state.projDirty = false;
 		}
 
 		void IsometricView::setScreenSize(int width, int height)
 		{
+			if (state.viewDirty) updateViewMatrix();
+			if (state.projDirty) updateProjMatrix();
+
 			if (state.width != width || state.height != height)
 			{
 				state.width = width;
 				state.height = height;
 				state.aspect = static_cast<float>(width) / static_cast<float>(height);
-				updateMatrices();
 			}
+
+			state.viewDirty = true;
+			state.projDirty = true;
 		}
 
 		// ========== State Access ==========
 
 		AABB IsometricView::getVisibleBounds() const
 		{
-			float width = config.viewWidth / state.zoom;
+			float width = state.zoom;
 			float height = width / state.aspect;
 
 			return AABB(
-				Vec3(state.centerWorld.x - width * 0.5f, config.minWorldY, state.centerWorld.y - height * 0.5f),
-				Vec3(state.centerWorld.x + width * 0.5f, config.maxWorldY, state.centerWorld.y + height * 0.5f)
+				glm::vec3(state.centerWorld.x - width * 0.5f, config.minWorldY, state.centerWorld.y - height * 0.5f),
+				glm::vec3(state.centerWorld.x + width * 0.5f, config.maxWorldY, state.centerWorld.y + height * 0.5f)
 			);
 		}
 
@@ -407,9 +437,61 @@ namespace VoxelEngine
 		void IsometricView::updateFrustum()
 		{
 			if (!frustumDirty) return;
+			if (state.viewDirty) updateViewMatrix();
+			if (state.projDirty) updateProjMatrix();
 
 			// Extract frustum planes from view-projection matrix
-			// This is a simplified approach for orthographic projection
+			// Planes are in the form: Ax + By + Cz + D = 0
+
+			glm::mat4 viewProj = state.projMatrix * state.viewMatrix;
+
+			// Left plane
+			frustum.planes[0].normal.x = viewProj[0][3] + viewProj[0][0];
+			frustum.planes[0].normal.y = viewProj[1][3] + viewProj[1][0];
+			frustum.planes[0].normal.z = viewProj[2][3] + viewProj[2][0];
+			frustum.planes[0].distance = viewProj[3][3] + viewProj[3][0];
+
+			// Right plane
+			frustum.planes[1].normal.x = viewProj[0][3] - viewProj[0][0];
+			frustum.planes[1].normal.y = viewProj[1][3] - viewProj[1][0];
+			frustum.planes[1].normal.z = viewProj[2][3] - viewProj[2][0];
+			frustum.planes[1].distance = viewProj[3][3] - viewProj[3][0];
+
+			// Bottom plane
+			frustum.planes[2].normal.x = viewProj[0][3] + viewProj[0][1];
+			frustum.planes[2].normal.y = viewProj[1][3] + viewProj[1][1];
+			frustum.planes[2].normal.z = viewProj[2][3] + viewProj[2][1];
+			frustum.planes[2].distance = viewProj[3][3] + viewProj[3][1];
+
+			// Top plane
+			frustum.planes[3].normal.x = viewProj[0][3] - viewProj[0][1];
+			frustum.planes[3].normal.y = viewProj[1][3] - viewProj[1][1];
+			frustum.planes[3].normal.z = viewProj[2][3] - viewProj[2][1];
+			frustum.planes[3].distance = viewProj[3][3] - viewProj[3][1];
+
+			// Near plane
+			frustum.planes[4].normal.x = viewProj[0][3] + viewProj[0][2];
+			frustum.planes[4].normal.y = viewProj[1][3] + viewProj[1][2];
+			frustum.planes[4].normal.z = viewProj[2][3] + viewProj[2][2];
+			frustum.planes[4].distance = viewProj[3][3] + viewProj[3][2];
+
+			// Far plane
+			frustum.planes[5].normal.x = viewProj[0][3] - viewProj[0][2];
+			frustum.planes[5].normal.y = viewProj[1][3] - viewProj[1][2];
+			frustum.planes[5].normal.z = viewProj[2][3] - viewProj[2][2];
+			frustum.planes[5].distance = viewProj[3][3] - viewProj[3][2];
+
+			// Normalize planes
+			for (auto& plane : frustum.planes)
+			{
+				float length = glm::length(plane.normal);
+				if (length > 0.0f)
+				{
+					plane.normal /= length;
+					plane.distance /= length;
+				}
+			}
+
 			frustumDirty = false;
 		}
 
@@ -426,8 +508,9 @@ namespace VoxelEngine
 			int32_t dz = std::abs(chunk.z - centerChunk.z);
 			int32_t dy = std::abs(chunk.y - centerChunk.y);
 
-			// Diamond distance emphasizes X and Z movement over Y
-			return (dx + dz) * CHUNK_SIZE + dy * CHUNK_SIZE * 0.5f;
+			// Diamond distance emphasizes X and Z movement over Y for isometric view
+			// Scale by chunk size to get world units
+			return static_cast<float>((dx + dz) * CHUNK_SIZE + dy * CHUNK_SIZE * 0.3f);
 		}
 
 		// ============================================================================

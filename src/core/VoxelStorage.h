@@ -239,7 +239,7 @@ namespace VoxelEngine
 			void setVoxels(const std::vector<std::pair<VoxelPos, VoxelType>>& voxels);
 
 			// Ray cast through voxels
-			bool raycast(const Ray& ray, float maxDistance, VoxelPos& hitPos, Vec3& hitNormal) const;
+			bool raycast(const Ray& ray, float maxDistance, VoxelPos& hitPos, glm::vec3& hitNormal) const;
 
 			// ========== Chunk Management ==========
 

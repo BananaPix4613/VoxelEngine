@@ -2,126 +2,16 @@
 #include <cstdint>
 #include <functional>
 #include <cmath>
+#include <glm/glm.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <glm/ext/matrix_transform.hpp>
+#include <glm/ext/matrix_clip_space.hpp>
 
 namespace VoxelEngine
 {
 
 	namespace Core
 	{
-
-		// ============================================================================
-		// Basic Math Types
-		// ============================================================================
-
-		struct Vec2
-		{
-			float x, y;
-
-			Vec2() = default;
-			Vec2(float x, float y) : x(x), y(y)
-			{
-			}
-
-			Vec2 operator+(const Vec2& other) const
-			{
-				return { x + other.x, y + other.y };
-			}
-			Vec2 operator-(const Vec2& other) const
-			{
-				return { x - other.x, y - other.y };
-			}
-			Vec2 operator*(float s) const
-			{
-				return { x * s, y * s };
-			}
-
-			float length() const
-			{
-				return std::sqrt(x * x + y * y);
-			}
-			float lengthSquared() const
-			{
-				return x * x + y * y;
-			}
-		};
-
-		struct Vec3
-		{
-			float x, y, z;
-
-			Vec3() = default;
-			Vec3(float x, float y, float z) : x(x), y(y), z(z)
-			{
-			}
-
-			Vec3 operator+(const Vec3& other) const
-			{
-				return { x + other.x, y + other.y, z + other.z };
-			}
-			Vec3 operator-(const Vec3& other) const
-			{
-				return { x - other.x, y - other.y, z - other.z };
-			}
-			Vec3 operator*(float s) const
-			{
-				return { x * s, y * s, z * s };
-			}
-
-			float length() const
-			{
-				return std::sqrt(x * x + y * y + z * z);
-			}
-			float lengthSquared() const
-			{
-				return x * x + y * y + z * z;
-			}
-
-			Vec3 cross(const Vec3& other) const
-			{
-				return {
-					y * other.z - z * other.y,
-					z * other.x - x * other.z,
-					x * other.y - y * other.x
-				};
-			}
-
-			float dot(const Vec3& other) const
-			{
-				return x * other.x + y * other.y + z * other.z;
-			}
-		};
-
-		struct Vec4
-		{
-			float x, y, z, w;
-
-			Vec4() = default;
-			Vec4(float x, float y, float z, float w) : x(x), y(y), z(z), w(w)
-			{
-			}
-			Vec4(const Vec3& v, float w) : x(v.x), y(v.y), z(v.z), w(w)
-			{
-			}
-		};
-
-		struct Mat4
-		{
-			float m[16]; // Column-major order
-
-			Mat4() = default;
-
-			static Mat4 identity();
-			static Mat4 orthographic(float left, float right, float bottom, float top, float near, float far);
-			static Mat4 lookAt(const Vec3& eye, const Vec3& center, const Vec3& up);
-			static Mat4 translate(const Vec3& v);
-			static Mat4 scale(const Vec3& v);
-
-			Mat4 operator*(const Mat4& other) const;
-			Vec4 operator*(const Vec4& v) const;
-
-			Mat4 inverse() const;
-			Mat4 transpose() const;
-		};
 
 		// ============================================================================
 		// Spatial Types
@@ -267,14 +157,14 @@ namespace VoxelEngine
 
 		struct AABB
 		{
-			Vec3 min, max;
+			glm::vec3 min, max;
 
 			AABB() = default;
-			AABB(const Vec3& min, const Vec3& max) : min(min), max(max)
+			AABB(const glm::vec3& min, const glm::vec3& max) : min(min), max(max)
 			{
 			}
 
-			bool contains(const Vec3& point) const
+			bool contains(const glm::vec3& point) const
 			{
 				return point.x >= min.x && point.x <= max.x &&
 					point.y >= min.y && point.y <= max.y &&
@@ -291,15 +181,15 @@ namespace VoxelEngine
 
 		struct Ray
 		{
-			Vec3 origin;
-			Vec3 direction;
+			glm::vec3 origin;
+			glm::vec3 direction;
 
 			Ray() = default;
-			Ray(const Vec3& origin, const Vec3& direction) : origin(origin), direction(direction)
+			Ray(const glm::vec3& origin, const glm::vec3& direction) : origin(origin), direction(direction)
 			{
 			}
 
-			Vec3 pointAt(float t) const
+			glm::vec3 pointAt(float t) const
 			{
 				return origin + direction * t;
 			}
@@ -307,17 +197,17 @@ namespace VoxelEngine
 
 		struct Plane
 		{
-			Vec3 normal;
+			glm::vec3 normal;
 			float distance;
 
 			Plane() = default;
-			Plane(const Vec3& normal, float distance) : normal(normal), distance(distance)
+			Plane(const glm::vec3& normal, float distance) : normal(normal), distance(distance)
 			{
 			}
 
-			float distanceToPoint(const Vec3& point) const
+			float distanceToPoint(const glm::vec3& point) const
 			{
-				return normal.dot(point) + distance;
+				return glm::dot(normal, point) + distance;
 			}
 		};
 
@@ -325,7 +215,7 @@ namespace VoxelEngine
 		{
 			Plane planes[6]; // left, right, bottom, top, near, far
 
-			bool containsPoint(const Vec3& point) const
+			bool containsPoint(const glm::vec3& point) const
 			{
 				for (const auto& plane : planes)
 				{

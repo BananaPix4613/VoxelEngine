@@ -32,6 +32,7 @@ namespace VoxelEngine
 
 		virtual size_t Read(void* buffer, size_t size) = 0;
 		virtual size_t Write(const void* buffer, size_t size) = 0;
+		virtual bool ReadLine(std::string& line) = 0;
 		virtual void Seek(int64_t offset, FileSeek from) = 0;
 		virtual size_t Tell() const = 0;
 		virtual size_t GetSize() const = 0;

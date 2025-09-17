@@ -1,4 +1,5 @@
 #include "MeshGenerator.h"
+#include "TextureAtlas.h"
 #include "platform/Threading.h"
 #include <chrono>
 #include <algorithm>
@@ -11,6 +12,8 @@ namespace VoxelEngine
 	{
 
 		using namespace Core;
+
+        bgfx::VertexLayout MeshGenerator::s_vertexLayout;
 
         // ============================================================================
         // Chunk Mesh
@@ -87,12 +90,12 @@ namespace VoxelEngine
         };
 
         // UV coordinates for face vertices
-        static const float FACE_UVS[4][2] = {
-            { 0.0f, 0.0f },  // Bottom-left
-            { 0.0f, 1.0f },  // Top-left
-            { 1.0f, 1.0f },  // Top-right
-            { 1.0f, 0.0f }   // Bottom-right
-        };
+        //static const float FACE_UVS[4][2] = {
+        //    { 0.0f, 0.0f },  // Bottom-left
+        //    { 0.0f, 1.0f },  // Top-left
+        //    { 1.0f, 1.0f },  // Top-right
+        //    { 1.0f, 0.0f }   // Bottom-right
+        //};
 
         // Pack normal vector into uint32_t (8 bits per component + 8 bits padding)
         uint32_t VoxelVertex::packNormal(float x, float y, float z)
@@ -105,13 +108,13 @@ namespace VoxelEngine
         }
 
         // Unpack normal from uint32_t
-        Vec3 VoxelVertex::unpackNormal(uint32_t packed)
+        glm::vec3 VoxelVertex::unpackNormal(uint32_t packed)
         {
             uint8_t nx = packed & 0xFF;
             uint8_t ny = (packed >> 8) & 0xFF;
             uint8_t nz = (packed >> 16) & 0xFF;
 
-            return Vec3(
+            return glm::vec3(
                 (nx - 128.0f) / 127.0f,
                 (ny - 128.0f) / 127.0f,
                 (nz - 128.0f) / 127.0f
@@ -171,13 +174,17 @@ namespace VoxelEngine
                                    VoxelType type,
                                    uint32_t color) const
         {
-            uint32_t baseVertexIndex = static_cast<uint32_t>(buffer.vertices.size());
+            // Get texture name for this voxel type
+            const VoxelTextureManager& texManager = VoxelTextureManager::Get();
+            std::string textureName = texManager.getTextureForVoxel(type);
 
-            // Pack normal for this face
+            // Get atlas UV coordinates
+            const TextureAtlas* atlas = texManager.getPrimaryTextureAtlas();
+            AtlasUV atlasUV = atlas->getTextureUV(textureName);
+            
+            uint32_t baseVertexIndex = static_cast<uint32_t>(buffer.vertices.size());
             uint32_t packedNormal = VoxelVertex::packNormal(
-                FACE_NORMALS[dir][0],
-                FACE_NORMALS[dir][1],
-                FACE_NORMALS[dir][2]
+                FACE_NORMALS[dir][0], FACE_NORMALS[dir][1], FACE_NORMALS[dir][2]
             );
 
             // Add 4 vertices for the quad
@@ -191,8 +198,9 @@ namespace VoxelEngine
                 vertex.z = pos.z + FACE_VERTICES[dir][i][2];
 
                 // Texture coordinates
-                vertex.u = FACE_UVS[i][0];
-                vertex.v = FACE_UVS[i][1];
+                glm::vec2 uv = atlasUV.getCornerUV(i);
+                vertex.u = uv.x;
+                vertex.v = uv.y;
 
                 // Normal
                 vertex.normal = packedNormal;
@@ -736,6 +744,10 @@ namespace VoxelEngine
                                      mesh.getTransparentMesh().indexCount +
                                      mesh.getFoliageMesh().indexCount) / 3;
 
+            // Update ChunkMesh stats
+            mesh.setVertexCount((uint32_t)totalVertices);
+            mesh.setTriangleCount((uint32_t)totalTriangles);
+
             // Simple meshing would generate ~6 faces per surface voxel
             // Estimate reduction compared to simple meshing
             size_t estimatedSimpleTriangles = totalTriangles * 8; // Conservative estimate
@@ -765,6 +777,21 @@ namespace VoxelEngine
             // Initialize meshing strategies
             simpleMesher = std::make_unique<SimpleMesher>(storage);
             greedyMesher = std::make_unique<GreedyMesher>(storage);
+        }
+
+        const bgfx::VertexLayout& MeshGenerator::getVertexLayout()
+        {
+            static std::once_flag initialized;
+            std::call_once(initialized, []() {
+                s_vertexLayout.begin()
+                    .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+                    .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+                    .add(bgfx::Attrib::Normal, 4, bgfx::AttribType::Uint8, true)
+                    .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+                    .add(bgfx::Attrib::Color1, 4, bgfx::AttribType::Uint8, true)
+                    .end();
+                           });
+            return s_vertexLayout;
         }
 
         ChunkMesh* MeshGenerator::getMesh(const ChunkPos& pos)
@@ -851,6 +878,31 @@ namespace VoxelEngine
                     getMesh(pos);
                 }
                 return;
+            }
+
+            // Multi-threaded execution
+            std::vector<std::future<void>> futures;
+            futures.reserve(numThreads);
+
+            const size_t chunksPerThread = positions.size() / numThreads;
+
+            for (size_t i = 0; i < numThreads; ++i)
+            {
+                size_t start = i * chunksPerThread;
+                size_t end = (i == numThreads - 1) ? positions.size() : (i + 1) * chunksPerThread;
+
+                futures.emplace_back(std::async(std::launch::async, [this, &positions, start, end]() {
+                    for (size_t j = start; j < end; ++j)
+                    {
+                        getMesh(positions[j]);
+                    }
+                                                }));
+            }
+
+            // Wait for all threads to complete
+            for (auto& future : futures)
+            {
+                future.wait();
             }
         }
 

@@ -527,7 +527,7 @@ namespace VoxelEngine
 			TaskFunction task;
 
 			{
-				std::unique_lock<std::mutex> lock(*m_queueMutex);
+				std::unique_lock<std::mutex> lock(m_queueMutex);
 				m_condition.wait(lock, [this] { return m_stop.load() || !m_tasks.empty(); });
 
 				if (m_stop.load() && m_tasks.empty())
@@ -576,7 +576,7 @@ namespace VoxelEngine
 			return;
 
 		{
-			std::lock_guard<std::mutex> lock(*m_queueMutex);
+			std::lock_guard<std::mutex> lock(m_queueMutex);
 			m_tasks.emplace(std::move(task));
 		}
 		m_condition.notify_one();
@@ -588,7 +588,7 @@ namespace VoxelEngine
 			return;
 
 		{
-			std::lock_guard<std::mutex> lock(*m_queueMutex);
+			std::lock_guard<std::mutex> lock(m_queueMutex);
 			for (const auto& task : tasks)
 			{
 				m_tasks.emplace(task);
@@ -620,7 +620,7 @@ namespace VoxelEngine
 		while (true)
 		{
 			{
-				std::lock_guard<std::mutex> lock(*m_queueMutex);
+				std::lock_guard<std::mutex> lock(m_queueMutex);
 				if (m_tasks.empty())
 					break;
 			}
@@ -660,7 +660,7 @@ namespace VoxelEngine
 
 	uint32_t ThreadPool::GetQueueSize() const
 	{
-		std::lock_guard<std::mutex> lock(*m_queueMutex);
+		std::lock_guard<std::mutex> lock(m_queueMutex);
 		return static_cast<uint32_t>(m_tasks.size());
 	}
 
@@ -825,7 +825,7 @@ namespace VoxelEngine
 	void ThreadingManager::Shutdown()
 	{
 		m_globalThreadPool.reset();
-		std::lock_guard<std::mutex> lock(*m_registryMutex);
+		std::lock_guard<std::mutex> lock(m_registryMutex);
 		m_threadRegistry.clear();
 	}
 
@@ -845,19 +845,19 @@ namespace VoxelEngine
 
 	void ThreadingManager::RegisterThread(const std::string& name)
 	{
-		std::lock_guard<std::mutex> lock(*m_registryMutex);
+		std::lock_guard<std::mutex> lock(m_registryMutex);
 		m_threadRegistry[Thread::GetCurrentThreadId()] = name;
 	}
 
 	void ThreadingManager::UnregisterThread()
 	{
-		std::lock_guard<std::mutex> lock(*m_registryMutex);
+		std::lock_guard<std::mutex> lock(m_registryMutex);
 		m_threadRegistry.erase(Thread::GetCurrentThreadId());
 	}
 
 	std::vector<std::string> ThreadingManager::GetActiveThreads() const
 	{
-		std::lock_guard<std::mutex> lock(*m_registryMutex);
+		std::lock_guard<std::mutex> lock(m_registryMutex);
 		std::vector<std::string> result;
 		result.reserve(m_threadRegistry.size());
 

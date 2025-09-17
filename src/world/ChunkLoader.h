@@ -33,33 +33,6 @@ namespace VoxelEngine
 			virtual const char* getName() const = 0;
 		};
 
-		// Simple flat world generator for testing
-		class FlatWorldGenerator : public IChunkGenerator
-		{
-		private:
-			int groundLevel;
-			VoxelType groundType;
-			VoxelType surfaceType;
-
-		public:
-			FlatWorldGenerator(int level = 64,
-							   VoxelType ground = VoxelTypes::STONE,
-							   VoxelType surface = VoxelTypes::GRASS)
-				: groundLevel(level), groundType(ground), surfaceType(surface)
-			{
-			}
-
-			void generateChunk(Chunk* chunk) override;
-			uint32_t getSeed() const override
-			{
-				return 0;
-			}
-			const char* getName() const override
-			{
-				return "FlatWorld";
-			}
-		};
-
 		// ============================================================================
 		// Chunk Loading System
 		// ============================================================================
@@ -99,6 +72,16 @@ namespace VoxelEngine
 				Atomic<size_t> chunksInQueue{ 0 };
 				Atomic<double> averageLoadTime{ 0 };
 				Atomic<double> averageGenerateTime{ 0 };
+			};
+
+			struct StatsSnapshot
+			{
+				size_t chunksLoaded;
+				size_t chunksUnloaded;
+				size_t chunksGenerated;
+				size_t chunksInQueue;
+				double averageLoadTime;
+				double averageGenerateTime;
 			};
 
 			// Chunk state in loader
@@ -212,17 +195,12 @@ namespace VoxelEngine
 
 			// ========== Statistics ==========
 
-			const Stats& getStats() const
-			{
-				return stats;
-			}
+			StatsSnapshot getStatsSnapshot();
+
 			size_t getLoadedChunkCount() const;
 			size_t getQueuedChunkCount() const;
 
 		private:
-			// Worker thread function
-			void workerThread();
-
 			// Update load queues based on view
 			void updateLoadQueues();
 			void queueLoadRequest(const ChunkPos& pos, bool isUnload);

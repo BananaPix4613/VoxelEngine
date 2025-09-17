@@ -5,7 +5,7 @@ int main()
 {
     try
     {
-        VoxelEngine::VoxelApplication app;
+        VoxelEngine::Core::VoxelApplication app;
         return app.Run();
     }
     catch (const std::exception& e)

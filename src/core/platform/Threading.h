@@ -309,7 +309,7 @@ namespace VoxelEngine
 	private:
 		std::vector<std::thread> m_workers;
 		std::queue<TaskFunction> m_tasks;
-		std::unique_ptr<std::mutex> m_queueMutex;
+		mutable std::mutex m_queueMutex;
 		std::condition_variable m_condition;
 		std::atomic<bool> m_stop{ false };
 		std::atomic<uint32_t> m_activeThreads{ 0 };
@@ -488,7 +488,7 @@ namespace VoxelEngine
 
 		std::unique_ptr<ThreadPool> m_globalThreadPool;
 		std::unordered_map<uint32_t, std::string> m_threadRegistry;
-		std::unique_ptr<std::mutex> m_registryMutex;
+		mutable std::mutex m_registryMutex;
 		ThreadPriority m_defaultPriority = ThreadPriority::Normal;
 	};
 

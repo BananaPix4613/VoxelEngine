@@ -411,11 +411,11 @@ namespace VoxelEngine
 			}
 		}
 
-		bool VoxelStorage::raycast(const Ray& ray, float maxDistance, VoxelPos& hitPos, Vec3& hitNormal) const
+		bool VoxelStorage::raycast(const Ray& ray, float maxDistance, VoxelPos& hitPos, glm::vec3& hitNormal) const
 		{
 			// 3D DDA algorithm for voxel raycast
-			Vec3 pos = ray.origin;
-			Vec3 dir = ray.direction;
+			glm::vec3 pos = ray.origin;
+			glm::vec3 dir = ray.direction;
 
 			// Current voxel position
 			VoxelPos voxelPos(
@@ -480,7 +480,7 @@ namespace VoxelEngine
 					hitPos = voxelPos;
 
 					// Calculate hit normal based on which side was hit
-					hitNormal = Vec3(0, 0, 0);
+					hitNormal = glm::vec3(0, 0, 0);
 					if (hitSide == 0) // X side
 					{
 						hitNormal.x = hitNegative ? 1.0f : -1.0f;
