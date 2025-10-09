@@ -69,7 +69,7 @@ namespace VoxelEngine
             Render(m_deltaTime);
 
             // Swap buffers - bgfx handles this in endFrame()
-            // m_window->SwapBuffers();
+            //m_window->SwapBuffers();
 
             // Update FPS counter
             UpdateFPS();

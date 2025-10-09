@@ -49,15 +49,14 @@ namespace VoxelEngine
 		// ============================================================================
 
 		VoxelRenderer::VoxelRenderer()
-			: m_vertexLayout(MeshGenerator::getVertexLayout())
-			, m_opaqueProgram(BGFX_INVALID_HANDLE)
+			: m_opaqueProgram(BGFX_INVALID_HANDLE)
 			, m_transparentProgram(BGFX_INVALID_HANDLE)
 			, m_foliageProgram(BGFX_INVALID_HANDLE)
 			, m_shadowProgram(BGFX_INVALID_HANDLE)
-			, m_fogParamsUniform(BGFX_INVALID_HANDLE)
 			, m_lightDirUniform(BGFX_INVALID_HANDLE)
+			, m_ambientColorUniform(BGFX_INVALID_HANDLE)
+			, m_fogParamsUniform(BGFX_INVALID_HANDLE)
 			, m_timeUniform(BGFX_INVALID_HANDLE)
-			//, m_textureAtlas(BGFX_INVALID_HANDLE)
 			, m_textureUniform(BGFX_INVALID_HANDLE)
 			, m_debugWireframeProgram(BGFX_INVALID_HANDLE)
 			, m_debugFlatColorProgram(BGFX_INVALID_HANDLE)
@@ -66,8 +65,7 @@ namespace VoxelEngine
 			, m_chunkBoundsVB(BGFX_INVALID_HANDLE)
 			, m_chunkBoundsIB(BGFX_INVALID_HANDLE)
 			, s_fileSystem(FileSystem::Get())
-		{
-		}
+			, s_textureManager(VoxelTextureManager::Get()) {}
 
 		VoxelRenderer::~VoxelRenderer()
 		{
@@ -78,6 +76,7 @@ namespace VoxelEngine
 		{
 			m_width = width;
 			m_height = height;
+			m_resetFlags = BGFX_RESET_VSYNC;
 
 			std::cout << "Initializing VoxelRenderer..." << std::endl;
 			std::cout << "Window handle: " << nativeWindowHandle << std::endl;
@@ -110,6 +109,14 @@ namespace VoxelEngine
 			pd.context = nullptr;
 			pd.backBuffer = nullptr;
 			pd.backBufferDS = nullptr;
+
+			// Platform-specific display handle (only needed for X11)
+#ifdef VOXEL_PLATFORM_LINUX
+			// For X11, we might need the display handle
+			// This should ideally come from the Window class
+			pd.ndt = nullptr; // Window should provide this if needed
+#endif
+
 			bgfx::setPlatformData(pd);
 
 			// Try different renderers in order of preference
@@ -129,8 +136,10 @@ namespace VoxelEngine
 				init.vendorId = BGFX_PCI_ID_NONE;
 				init.resolution.width = width;
 				init.resolution.height = height;
-				init.resolution.reset = BGFX_RESET_VSYNC | BGFX_RESET_MSAA_X4;
+				init.resolution.reset = m_resetFlags;
 				init.platformData = pd;
+
+				// Set reasonable limits
 				init.limits.maxEncoders = 4; // Support for multi-threading
 				init.limits.transientVbSize = 16 << 20; // 16MB for voxel geometry
 				init.limits.transientIbSize = 8 << 20;  // 8MB for indices
@@ -164,6 +173,9 @@ namespace VoxelEngine
 			// Enable debug features
 			bgfx::setDebug(BGFX_DEBUG_TEXT | BGFX_DEBUG_STATS);
 
+			// Initialize voxel vertex layout
+			VoxelVertex::init();
+
 			// Set initial view
 			bgfx::setViewClear(0,
 							   BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH,
@@ -174,8 +186,9 @@ namespace VoxelEngine
 			bgfx::setViewRect(0, 0, 0, static_cast<uint16_t>(width), static_cast<uint16_t>(height));
 
 			// Create custom uniforms
-			m_fogParamsUniform = bgfx::createUniform("u_fogParams", bgfx::UniformType::Vec4);
 			m_lightDirUniform = bgfx::createUniform("u_lightDir", bgfx::UniformType::Vec4);
+			m_ambientColorUniform = bgfx::createUniform("u_ambientColor", bgfx::UniformType::Vec4);
+			m_fogParamsUniform = bgfx::createUniform("u_fogParams", bgfx::UniformType::Vec4);
 			m_timeUniform = bgfx::createUniform("u_time", bgfx::UniformType::Vec4);
 			m_textureUniform = bgfx::createUniform("u_texColor", bgfx::UniformType::Sampler);
 
@@ -185,11 +198,17 @@ namespace VoxelEngine
 				return false;
 			}
 
-			if (!createTextureAtlas())
+			// Initialize texture manager
+			// Should populate default textures procedurally for now
+			if (!s_textureManager.Initialize())
 			{
-				std::cerr << "Failed to create texture atlas!" << std::endl;
+				std::cerr << "Failed to initialize texture manager!" << std::endl;
 				return false;
 			}
+
+			// Validate and debug
+			s_textureManager.validateAllVoxelTextures();
+			s_textureManager.printAtlasInfo();
 
 			// Initialize debug system after main initialization
 			if (!initializeDebugSystem())
@@ -204,6 +223,9 @@ namespace VoxelEngine
 
 		void VoxelRenderer::shutdown()
 		{
+			bgfx::frame(); // Submit an empty frame
+			bgfx::frame(); // Double buffer
+
 			// Clear chunk buffer cache
 			for (auto& pair : m_chunkBuffers)
 			{
@@ -211,20 +233,18 @@ namespace VoxelEngine
 			}
 			m_chunkBuffers.clear();
 
-			// Destroy uniforms
-			if (bgfx::isValid(m_fogParamsUniform)) bgfx::destroy(m_fogParamsUniform);
-			if (bgfx::isValid(m_lightDirUniform)) bgfx::destroy(m_lightDirUniform);
-			if (bgfx::isValid(m_timeUniform)) bgfx::destroy(m_timeUniform);
-			if (bgfx::isValid(m_textureUniform)) bgfx::destroy(m_textureUniform);
-
 			// Destroy shaders
 			if (bgfx::isValid(m_opaqueProgram)) bgfx::destroy(m_opaqueProgram);
 			if (bgfx::isValid(m_transparentProgram)) bgfx::destroy(m_transparentProgram);
 			if (bgfx::isValid(m_foliageProgram)) bgfx::destroy(m_foliageProgram);
 			if (bgfx::isValid(m_shadowProgram)) bgfx::destroy(m_shadowProgram);
 
-			// Destroy texture atlas
-			//if (bgfx::isValid(m_textureAtlas)) bgfx::destroy(m_textureAtlas);
+			// Destroy uniforms
+			if (bgfx::isValid(m_lightDirUniform)) bgfx::destroy(m_lightDirUniform);
+			if (bgfx::isValid(m_ambientColorUniform)) bgfx::destroy(m_ambientColorUniform);
+			if (bgfx::isValid(m_fogParamsUniform)) bgfx::destroy(m_fogParamsUniform);
+			if (bgfx::isValid(m_timeUniform)) bgfx::destroy(m_timeUniform);
+			if (bgfx::isValid(m_textureUniform)) bgfx::destroy(m_textureUniform);
 
 			// Clean up debug resources
 			if (bgfx::isValid(m_debugWireframeProgram)) bgfx::destroy(m_debugWireframeProgram);
@@ -233,10 +253,6 @@ namespace VoxelEngine
 			if (bgfx::isValid(m_debugColorUniform)) bgfx::destroy(m_debugColorUniform);
 			if (bgfx::isValid(m_chunkBoundsVB)) bgfx::destroy(m_chunkBoundsVB);
 			if (bgfx::isValid(m_chunkBoundsIB)) bgfx::destroy(m_chunkBoundsIB);
-
-			// Final frame submission
-			bgfx::frame();
-			bgfx::frame();
 
 			bgfx::shutdown();
 		}
@@ -251,14 +267,23 @@ namespace VoxelEngine
 			// Touch view to ensure it's cleared
 			bgfx::touch(0);
 
-			// Update time uniform for animations
-			static auto startTime = std::chrono::steady_clock::now();
-			auto currentTime = std::chrono::steady_clock::now();
-			auto duration = currentTime - startTime;
-			float time = std::chrono::duration<float>(duration).count();
+			// Set directional light (optimized for isometric view)
+			float lightDir[4] = {
+				0.5f,   // X: from right
+				-0.7f,  // Y: from above
+				-0.5f,  // Z: from back
+				0.8f    // Intensity
+			};
+			bgfx::setUniform(m_lightDirUniform, lightDir);
 
-			float timeData[4] = { time, std::sin(time), std::cos(time), 0.0f };
-			bgfx::setUniform(m_timeUniform, timeData);
+			// Ambient lighting
+			const float ambientColor[4] = {
+				0.35f,  // R
+				0.38f,  // G
+				0.45f,  // B
+				1.8f    // Intensity
+			};
+			bgfx::setUniform(m_ambientColorUniform, ambientColor);
 
 			// Set fog parameters
 			float fogParams[4] = {
@@ -269,14 +294,14 @@ namespace VoxelEngine
 			};
 			bgfx::setUniform(m_fogParamsUniform, fogParams);
 
-			// Set directional light (optimized for isometric view)
-			float lightDir[4] = {
-				0.5f,   // X: from right
-				-0.7f,  // Y: from above
-				-0.5f,  // Z: from back
-				0.8f    // Intensity
-			};
-			bgfx::setUniform(m_lightDirUniform, lightDir);
+			// Update time uniform for animations
+			static auto startTime = std::chrono::steady_clock::now();
+			auto currentTime = std::chrono::steady_clock::now();
+			auto duration = currentTime - startTime;
+			float time = std::chrono::duration<float>(duration).count();
+
+			float timeData[4] = { time, std::sin(time), std::cos(time), 0.0f };
+			bgfx::setUniform(m_timeUniform, timeData);
 		}
 
 		void VoxelRenderer::endFrame()
@@ -297,11 +322,13 @@ namespace VoxelEngine
 			m_viewProjMatrix = m_projMatrix * m_viewMatrix;
 		}
 
-		void VoxelRenderer::setViewProjectionMatrix(const glm::mat4& viewProj)
+		void VoxelRenderer::setViewProjectionMatrix(const glm::mat4& view, const glm::mat4& proj)
 		{
-			m_viewProjMatrix = viewProj;
-			const float* viewPtr = glm::value_ptr(m_viewMatrix);
-			const float* projPtr = glm::value_ptr(m_projMatrix);
+			m_viewProjMatrix = proj * view;
+			m_viewMatrix = view;
+			m_projMatrix = proj;
+			const float* viewPtr = glm::value_ptr(view);
+			const float* projPtr = glm::value_ptr(proj);
 			bgfx::setViewTransform(0, viewPtr, projPtr);
 		}
 
@@ -351,7 +378,7 @@ namespace VoxelEngine
 			}
 			else
 			{
-				std::cerr << "ERROR: Failed to create render buffers for chunk (" << pos.x << ", " << pos.y << ", " << pos.z << ")" << std::endl;
+				std::cerr << "ERROR: Failed to create render buffers for chunk (" << pos.pos.x << ", " << pos.pos.y << ", " << pos.pos.z << ")" << std::endl;
 			}
 		}
 
@@ -449,14 +476,13 @@ namespace VoxelEngine
 			m_width = width;
 			m_height = height;
 
-			uint32_t resetFlags = BGFX_RESET_VSYNC | BGFX_RESET_MSAA_X4;
-			bgfx::reset(width, height, resetFlags);
+			bgfx::reset(width, height, m_resetFlags);
 			bgfx::setViewRect(0, 0, 0, static_cast<uint16_t>(width), static_cast<uint16_t>(height));
 		}
 
 		bool VoxelRenderer::loadShaders()
 		{
-			ShaderManager* shaderMgr = ShaderManager::getInstance();
+			ShaderManager* shaderMgr = ShaderManager::Get();
 			if (!shaderMgr)
 			{
 				std::cerr << "Failed to get ShaderManager instance!" << std::endl;
@@ -663,45 +689,15 @@ namespace VoxelEngine
 			return true;
 		}
 
-		bool VoxelRenderer::createTextureAtlas()
-		{
-			m_textureAtlas = std::make_unique<TextureAtlas>();
-
-			std::string atlasPath = s_fileSystem.GetAbsolutePath(s_fileSystem.JoinPaths(s_fileSystem.JoinPaths("assets", "textures"), "voxel_atlas.tga"));
-			std::string mappingPath = s_fileSystem.GetAbsolutePath(s_fileSystem.JoinPaths(s_fileSystem.JoinPaths("assets", "textures"), "voxel_atlas.tga.mapping"));
-			
-			if (s_fileSystem.FileExists(atlasPath) && s_fileSystem.FileExists(mappingPath))
-			{
-				if (m_textureAtlas->loadFromFile(atlasPath, mappingPath))
-				{
-					std::cout << "Loaded texture atlas from file" << std::endl;
-				}
-				else
-				{
-					std::cout << "Failed to load atlas from file, creating procedural atlas" << std::endl;
-					if (!m_textureAtlas->createProceduralAtlas())
-					{
-						std::cerr << "Failed to create procedural atlas!" << std::endl;
-						return false;
-					}
-				}
-			}
-			else
-			{
-				std::cout << "Atlas files not found, creating procedural atlas" << std::endl;
-				if (!m_textureAtlas->createProceduralAtlas())
-				{
-					std::cerr << "Failed to create procedural atlas!" << std::endl;
-					return false;
-				}
-			}
-
-			return m_textureAtlas->isValid();
-		}
-
 		VoxelRenderer::ChunkRenderData VoxelRenderer::createRenderDataSafe(const ChunkMesh* mesh)
 		{
 			ChunkRenderData renderData;
+
+			if (!mesh)
+			{
+				std::cerr << "ERROR: Null mesh passed to createRenderDataSafe!" << std::endl;
+				return renderData;
+			}
 
 			try
 			{
@@ -713,11 +709,12 @@ namespace VoxelEngine
 					//	<< opaqueMesh.indices.size() << " indices" << std::endl;
 
 					// Create vertex buffer
-					const bgfx::Memory* vbMem = bgfx::alloc(opaqueMesh.vertices.size() * sizeof(VoxelVertex));
+					const bgfx::Memory* vbMem = bgfx::makeRef(opaqueMesh.vertices.data(),
+															  opaqueMesh.vertices.size() * sizeof(VoxelVertex));
 					if (vbMem)
 					{
 						memcpy(vbMem->data, opaqueMesh.vertices.data(), vbMem->size);
-						renderData.opaqueVB = bgfx::createVertexBuffer(vbMem, m_vertexLayout);
+						renderData.opaqueVB = bgfx::createVertexBuffer(vbMem, VoxelVertex::s_vertexLayout);
 
 						if (!bgfx::isValid(renderData.opaqueVB))
 						{
@@ -727,7 +724,8 @@ namespace VoxelEngine
 					}
 
 					// Create index buffer
-					const bgfx::Memory* ibMem = bgfx::alloc(opaqueMesh.indices.size() * sizeof(uint32_t));
+					const bgfx::Memory* ibMem = bgfx::makeRef(opaqueMesh.indices.data(),
+															  opaqueMesh.indices.size() * sizeof(uint32_t));
 					if (ibMem)
 					{
 						memcpy(ibMem->data, opaqueMesh.indices.data(), ibMem->size);
@@ -749,6 +747,11 @@ namespace VoxelEngine
 						//std::cout << "  Opaque buffers created successfully" << std::endl;
 					}
 				}
+				else
+				{
+					renderData.opaqueVB = BGFX_INVALID_HANDLE;
+					renderData.opaqueIB = BGFX_INVALID_HANDLE;
+				}
 
 				// Create transparent mesh buffers  
 				const auto& transparentMesh = mesh->getTransparentMesh();
@@ -756,15 +759,17 @@ namespace VoxelEngine
 				{
 					//std::cout << "  Creating transparent buffers: " << transparentMesh.vertices.size() << " vertices" << std::endl;
 
-					const bgfx::Memory* vbMem = bgfx::alloc(transparentMesh.vertices.size() * sizeof(VoxelVertex));
+					const bgfx::Memory* vbMem = bgfx::makeRef(transparentMesh.vertices.data(),
+															  transparentMesh.vertices.size() * sizeof(VoxelVertex));
 					if (vbMem)
 					{
 						memcpy(vbMem->data, transparentMesh.vertices.data(), vbMem->size);
-						renderData.transparentVB = bgfx::createVertexBuffer(vbMem, m_vertexLayout);
+						renderData.transparentVB = bgfx::createVertexBuffer(vbMem, VoxelVertex::s_vertexLayout);
 
 						if (bgfx::isValid(renderData.transparentVB))
 						{
-							const bgfx::Memory* ibMem = bgfx::alloc(transparentMesh.indices.size() * sizeof(uint32_t));
+							const bgfx::Memory* ibMem = bgfx::makeRef(transparentMesh.indices.data(),
+																	  transparentMesh.indices.size() * sizeof(uint32_t));
 							if (ibMem)
 							{
 								memcpy(ibMem->data, transparentMesh.indices.data(), ibMem->size);
@@ -789,6 +794,11 @@ namespace VoxelEngine
 						}
 					}
 				}
+				else
+				{
+					renderData.transparentVB = BGFX_INVALID_HANDLE;
+					renderData.transparentIB = BGFX_INVALID_HANDLE;
+				}
 
 				// Create foliage mesh buffers
 				const auto& foliageMesh = mesh->getFoliageMesh();
@@ -796,15 +806,17 @@ namespace VoxelEngine
 				{
 					//std::cout << "  Creating foliage buffers: " << foliageMesh.vertices.size() << " vertices" << std::endl;
 
-					const bgfx::Memory* vbMem = bgfx::alloc(foliageMesh.vertices.size() * sizeof(VoxelVertex));
+					const bgfx::Memory* vbMem = bgfx::makeRef(foliageMesh.vertices.data(),
+															  foliageMesh.vertices.size() * sizeof(VoxelVertex));
 					if (vbMem)
 					{
 						memcpy(vbMem->data, foliageMesh.vertices.data(), vbMem->size);
-						renderData.foliageVB = bgfx::createVertexBuffer(vbMem, m_vertexLayout);
+						renderData.foliageVB = bgfx::createVertexBuffer(vbMem, VoxelVertex::s_vertexLayout);
 
 						if (bgfx::isValid(renderData.foliageVB))
 						{
-							const bgfx::Memory* ibMem = bgfx::alloc(foliageMesh.indices.size() * sizeof(uint32_t));
+							const bgfx::Memory* ibMem = bgfx::makeRef(foliageMesh.indices.data(),
+																	  foliageMesh.indices.size() * sizeof(uint32_t));
 							if (ibMem)
 							{
 								memcpy(ibMem->data, foliageMesh.indices.data(), ibMem->size);
@@ -829,6 +841,11 @@ namespace VoxelEngine
 						}
 					}
 				}
+				else
+				{
+					renderData.foliageVB = BGFX_INVALID_HANDLE;
+					renderData.foliageIB = BGFX_INVALID_HANDLE;
+				}
 
 				// Set version to current mesh version
 				renderData.version = mesh->getVersion();
@@ -852,29 +869,28 @@ namespace VoxelEngine
 			}
 
 			// Set model matrix for chunk position
-			glm::mat4 modelMatrix = glm::mat4(1.0f);
-			glm::mat4 translation = glm::translate(modelMatrix, glm::vec3(
-				static_cast<float>(pos.x * CHUNK_SIZE),
-				static_cast<float>(pos.y * CHUNK_SIZE),
-				static_cast<float>(pos.z * CHUNK_SIZE)
-			));
-			memcpy(glm::value_ptr(modelMatrix), glm::value_ptr(translation), sizeof(modelMatrix));
+			float modelMatrix[16];
+			bx::mtxTranslate(modelMatrix,
+				pos.pos.x * CHUNK_SIZE,
+				pos.pos.y * CHUNK_SIZE,
+				pos.pos.z * CHUNK_SIZE
+			);
 
-			// Set texture atlas
-			if (m_textureAtlas && m_textureAtlas->isValid() && bgfx::isValid(m_textureUniform))
+			// Set texture using texture manager atlas
+			if (s_textureManager.isInitialized() && bgfx::isValid(m_textureUniform))
 			{
-				bgfx::setTexture(0, m_textureUniform, m_textureAtlas->getTextureHandle());
+				bgfx::setTexture(0, m_textureUniform, s_textureManager.getTextureHandle());
 			}
 
 			// Render based on debug mode
 			switch (m_debugSettings.renderMode)
 			{
 				case DebugRenderMode::WIREFRAME_ONLY:
-					submitChunkWireframe(data, glm::value_ptr(modelMatrix), pos);
+					submitChunkWireframe(data, modelMatrix, pos);
 					break;
 
 				case DebugRenderMode::FLAT_COLOR:
-					submitChunkFlatColor(data, glm::value_ptr(modelMatrix), pos);
+					submitChunkFlatColor(data, modelMatrix, pos);
 					break;
 
 				/*case DebugRenderMode::VERTEX_NORMALS:
@@ -882,16 +898,16 @@ namespace VoxelEngine
 					break;*/
 
 				case DebugRenderMode::BUFFER_TYPES:
-					submitChunkBufferTypes(data, glm::value_ptr(modelMatrix), pos);
+					submitChunkBufferTypes(data, modelMatrix, pos);
 					break;
 
 				default:
 					// Normal rendering with optional wireframe overlay
-					submitChunkNormal(data, glm::value_ptr(modelMatrix), pos);
+					submitChunkNormal(data, modelMatrix, pos);
 
 					if (m_debugSettings.showWireframe)
 					{
-						submitChunkWireframe(data, glm::value_ptr(modelMatrix), pos);
+						submitChunkWireframe(data, modelMatrix, pos);
 					}
 					break;
 			}
@@ -899,7 +915,7 @@ namespace VoxelEngine
 			// Always render chunk bounds if enabled
 			if (m_debugSettings.showChunkBounds)
 			{
-				renderChunkBounds(pos, glm::value_ptr(modelMatrix));
+				renderChunkBounds(pos, modelMatrix);
 			}
 
 			m_stats.chunksRendered++;
@@ -933,7 +949,7 @@ namespace VoxelEngine
 
 		bool VoxelRenderer::loadDebugShaders()
 		{
-			ShaderManager* shaderMgr = ShaderManager::getInstance();
+			ShaderManager* shaderMgr = ShaderManager::Get();
 
 			if (!shaderMgr)
 			{
@@ -1116,7 +1132,7 @@ namespace VoxelEngine
 					| BGFX_STATE_WRITE_A
 					| BGFX_STATE_WRITE_Z
 					| BGFX_STATE_DEPTH_TEST_LESS
-					| BGFX_STATE_CULL_CW
+					| BGFX_STATE_CULL_CCW
 					| BGFX_STATE_MSAA;
 
 				if (m_wireframeMode)
@@ -1227,7 +1243,7 @@ namespace VoxelEngine
 			}
 
 			// Generate unique color per chunk based on position
-			uint32_t chunkHash = (pos.x * 73856093) ^ (pos.y * 19349663) ^ (pos.z * 83492791);
+			uint32_t chunkHash = (pos.pos.x * 73856093) ^ (pos.pos.y * 19349663) ^ (pos.pos.z * 83492791);
 			float chunkColor[4] = {
 				((chunkHash >> 16) & 0xFF) / 255.0f,
 				((chunkHash >> 8) & 0xFF) / 255.0f,
@@ -1251,7 +1267,7 @@ namespace VoxelEngine
 					| BGFX_STATE_WRITE_A
 					| BGFX_STATE_WRITE_Z
 					| BGFX_STATE_DEPTH_TEST_LESS
-					| BGFX_STATE_CULL_CW
+					| BGFX_STATE_CULL_CCW
 					| BGFX_STATE_MSAA;
 
 				bgfx::setState(state);
@@ -1260,7 +1276,7 @@ namespace VoxelEngine
 				m_stats.drawCalls++;
 				m_stats.trianglesSubmitted += data.opaqueIndexCount / 3;
 
-				std::cout << "Rendered flat color chunk (" << pos.x << "," << pos.y << "," << pos.z
+				std::cout << "Rendered flat color chunk (" << pos.pos.x << "," << pos.pos.y << "," << pos.pos.z
 					<< ") with color (" << chunkColor[0] << "," << chunkColor[1] << "," << chunkColor[2] << ")" << std::endl;
 			}
 		}
@@ -1280,8 +1296,12 @@ namespace VoxelEngine
 				bgfx::setVertexBuffer(0, data.opaqueVB);
 				bgfx::setIndexBuffer(data.opaqueIB);
 
-				uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z
-					| BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_CULL_CW | BGFX_STATE_MSAA;
+				uint64_t state = BGFX_STATE_WRITE_RGB
+					| BGFX_STATE_WRITE_A
+					| BGFX_STATE_WRITE_Z
+					| BGFX_STATE_DEPTH_TEST_LESS
+					| BGFX_STATE_CULL_CCW
+					| BGFX_STATE_MSAA;
 
 				bgfx::setState(state);
 				bgfx::submit(0, m_debugFlatColorProgram);
@@ -1298,8 +1318,11 @@ namespace VoxelEngine
 				bgfx::setVertexBuffer(0, data.transparentVB);
 				bgfx::setIndexBuffer(data.transparentIB);
 
-				uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_LESS
-					| BGFX_STATE_BLEND_ALPHA | BGFX_STATE_MSAA;
+				uint64_t state = BGFX_STATE_WRITE_RGB
+					| BGFX_STATE_WRITE_A
+					| BGFX_STATE_DEPTH_TEST_LESS
+					| BGFX_STATE_BLEND_ALPHA
+					| BGFX_STATE_MSAA;
 
 				bgfx::setState(state);
 				bgfx::submit(0, m_debugFlatColorProgram);
@@ -1316,8 +1339,11 @@ namespace VoxelEngine
 				bgfx::setVertexBuffer(0, data.foliageVB);
 				bgfx::setIndexBuffer(data.foliageIB);
 
-				uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z
-					| BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA;
+				uint64_t state = BGFX_STATE_WRITE_RGB
+					| BGFX_STATE_WRITE_A
+					| BGFX_STATE_WRITE_Z
+					| BGFX_STATE_DEPTH_TEST_LESS
+					| BGFX_STATE_MSAA;
 
 				bgfx::setState(state);
 				bgfx::submit(0, m_debugFlatColorProgram);

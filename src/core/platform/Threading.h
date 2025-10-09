@@ -302,6 +302,7 @@ namespace VoxelEngine
 		uint32_t GetThreadCount() const;
 		uint32_t GetActiveThreads() const;
 		uint32_t GetQueueSize() const;
+		void ClearQueue();
 
 		// Thread priority
 		void SetThreadPriority(ThreadPriority priority);

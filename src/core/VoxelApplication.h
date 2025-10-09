@@ -1,29 +1,11 @@
 #pragma once
 #include "Application.h"
+#include "Camera.h"
+#include "FastVoxelStorage.h"
+#include "FastMeshGenerator.h"
+#include "FastVoxelRenderer.h"
 #include <memory>
-#include <chrono>
-#include <iostream>
-#include <bgfx/bgfx.h>
-
-// Voxel engine core systems
-namespace VoxelEngine
-{
-	namespace Core
-	{
-		class VoxelStorage;
-	}
-	namespace Rendering
-	{
-		class MeshGenerator;
-		class IsometricView;
-		class VoxelRenderer;
-	}
-	namespace World
-	{
-		class ChunkLoader;
-		class IChunkGenerator;
-	}
-}
+#include <glm/glm.hpp>
 
 namespace VoxelEngine
 {
@@ -34,15 +16,119 @@ namespace VoxelEngine
 		class VoxelApplication : public Application
 		{
 		public:
-			VoxelApplication();
+			struct VoxelAppConfig
+			{
+				// Camera settings
+				OrthoCamera::Config cameraConfig;
+
+				// Voxel system settings
+				FastVoxel::FastVoxelStorage::Config storageConfig;
+				FastVoxel::FastMeshGenerator::Config generatorConfig;
+				FastVoxel::FastVoxelRenderer::Settings rendererSettings;
+				FastVoxel::RenderPipeline::Config pipelineConfig;
+
+				// World generation
+				bool generateTestWorld = true;
+				int testWorldSize = 100;
+				int testWorldHeight = 20;
+
+				// Input settings
+				float cameraPanSpeed = 5.0f;
+				float cameraRotationSpeed = 90.0f; // degrees per key press
+				float mousePanSensitivity = 1.0f;
+				float scrollZoomSensitivity = 0.1f;
+
+				// Voxel editing
+				bool enableVoxelEditing = true;
+				uint32_t paintColor = 0xFFFFFFFF;
+				float brushSize = 1.0f;
+
+				// Debug settings
+				bool showDebugOverlay = true;
+				bool showCameraInfo = true;
+				bool showPerformanceStats = true;
+			};
+
+		private:
+			// Configuration
+			VoxelAppConfig m_voxelConfig;
+
+			// Core voxel systems
+			std::unique_ptr<FastVoxel::FastVoxelStorage> m_voxelStorage;
+			std::unique_ptr<FastVoxel::FastMeshGenerator> m_meshGenerator;
+			std::unique_ptr<FastVoxel::FastVoxelRenderer> m_voxelRenderer;
+			std::unique_ptr<FastVoxel::RenderPipeline> m_renderPipeline;
+
+			// Camera system
+			std::unique_ptr<OrthoCamera> m_camera;
+
+			// Input state tracking
+			struct InputState
+			{
+				bool moveForward = false;
+				bool moveBackward = false;
+				bool moveLeft = false;
+				bool moveRight = false;
+				bool moveUp = false;
+				bool moveDown = false;
+				bool zoomIn = false;
+				bool zoomOut = false;
+				bool rotateLeft = false;
+				bool rotateRight = false;
+
+				bool leftMouseDown = false;
+				bool rightMouseDown = false;
+				bool middleMouseDown = false;
+
+				glm::vec2 lastMousePos;
+				glm::vec2 mouseDelta;
+
+				bool shiftHeld = false;
+				bool ctrlHeld = false;
+				bool altHeld = false;
+			} m_input;
+
+			// Application state
+			struct AppState
+			{
+				bool initialized = false;
+				bool paused = false;
+				bool wireframeMode = false;
+				bool debugMode = false;
+
+				// Voxel editing
+				glm::vec3 cursorWorldPos;
+				bool validCursorPos = false;
+
+				// Camera state
+				glm::vec3 lastCameraPos;
+				float timeSinceLastCameraMove = 0.0f;
+
+				// Performance tracking
+				float updateTime = 0.0f;
+				float renderTime = 0.0f;
+				int visibleChunks = 0;
+
+				// World info
+				size_t totalVoxels = 0;
+				size_t visibleVoxels = 0;
+			} m_state;
+
+		public:
+			VoxelApplication(const ApplicationConfig& appConfig,
+							 const VoxelAppConfig& voxelConfig = VoxelAppConfig());
 			virtual ~VoxelApplication();
 
-			// Application lifecycle overrides
+			// Application lifecycle
 			bool Initialize() override;
 			void Update(float deltaTime) override;
 			void Render(float deltaTime) override;
-			void OnResize(int width, int height) override;
 			void Shutdown() override;
+
+			// Window events
+			void OnResize(int width, int height) override;
+			void OnClose() override;
+			void OnFocus(bool focused) override;
 
 			// Input handling overrides
 			void OnKeyPressed(KeyCode key, int mods) override;
@@ -52,89 +138,63 @@ namespace VoxelEngine
 			void OnMouseMoved(double x, double y);
 			void OnScrolled(double xOffset, double yOffset);
 
+			// Public API
+			OrthoCamera* GetCamera() { return m_camera.get(); }
+			FastVoxel::FastVoxelStorage* GetVoxelStorage() { return m_voxelStorage.get(); }
+			FastVoxel::FastVoxelRenderer* GetVoxelRenderer() { return m_voxelRenderer.get(); }
+
+			const VoxelAppConfig& GetVoxelConfig() const { return m_voxelConfig; }
+			void SetVoxelConfig(const VoxelAppConfig& config) { m_voxelConfig = config; }
+
+			// Control methods
+			void TogglePause() { m_state.paused = !m_state.paused; }
+			void ToggleWireframe();
+			void ToggleDebugMode();
+			void ResetCamera();
+			void ClearWorld();
+			void RegenerateWorld();
+
+			// Voxel manipulation
+			void SetPaintColor(uint32_t color) { m_voxelConfig.paintColor = color; }
+			void SetBrushSize(float size) { m_voxelConfig.brushSize = size; }
+
 		private:
-			// Core voxel engine systems
-			std::unique_ptr<Core::VoxelStorage> m_voxelStorage;
-			std::unique_ptr<Rendering::IsometricView> m_isometricView;
-			std::unique_ptr<Rendering::MeshGenerator> m_meshGenerator;
-			std::unique_ptr<Rendering::VoxelRenderer> m_voxelRenderer;
-			std::unique_ptr<World::ChunkLoader> m_chunkLoader;
+			// World generation
+			void GenerateTestWorld();
+			void GenerateFlatWorld(int size, int height);
+			void GenerateTerrainWorld(int size, int maxHeight);
+			void GenerateStructures();
 
-			// Input state
-			struct InputState
-			{
-				bool moveForward = false;
-				bool moveBackward = false;
-				bool moveLeft = false;
-				bool moveRight = false;
-				bool moveUp = false;
-				bool moveDown = false;
-				bool rotateLeft = false;
-				bool rotateRight = false;
-				bool zoomIn = false;
-				bool zoomOut = false;
-				bool debugEnabled = false;
-				bool wireframeMode = false;
+			// Camera helpers
+			void UpdateCameraFromInput(float deltaTime);
+			void UpdateCameraSmoothing(float deltaTime);
+			void ClampCameraPosition();
 
-				// Mouse state
-				double lastMouseX = 0;
-				double lastMouseY = 0;
-				bool leftMouseDown = false;
-				bool rightMouseDown = false;
-				bool middleMouseDown = false;
-			} m_input;
+			// Input processing
+			void ProcessKeyboardInput(float deltaTime);
+			void ProcessMouseInput(float deltaTime);
+			void UpdateCursorWorldPosition();
 
-			// Performance monitoring
-			struct PerformanceStats
-			{
-				std::chrono::high_resolution_clock::time_point frameStart;
-				float frameTime = 0;
-				float updateTime = 0;
-				float meshGenTime = 0;
-				float renderTime = 0;
+			// Voxel editing
+			void PlaceVoxel(const glm::vec3& position, uint32_t color);
+			void RemoveVoxel(const glm::vec3& position);
+			void PaintVoxel(const glm::vec3& position, uint32_t color);
+			void BrushPaint(const glm::vec3& center, float radius, uint32_t color);
 
-				// Running averages
-				float avgFrameTime = 0;
-				float avgUpdateTime = 0;
-				float avgMeshGenTime = 0;
-				float avgRenderTime = 0;
+			// Ray casting for voxel selection
+			bool RaycastVoxel(const glm::vec3& rayOrigin, const glm::vec3& rayDir,
+							  glm::vec3& hitPos, glm::vec3& hitNormal);
 
-				// Counters
-				size_t visibleChunks = 0;
-				size_t loadedChunks = 0;
-				size_t triangleCount = 0;
-				size_t drawCalls = 0;
-			} m_stats;
+			// Debug visualization
+			void RenderDebugOverlay();
+			void RenderCameraInfo(int& y);
+			void RenderPerformanceStats(int& y);
+			void RenderVoxelCursor();
 
-			// Camera movement settings
-			struct CameraSettings
-			{
-				float panSpeed = 50.0f;        // World units per second
-				float zoomSpeed = 2.0f;        // Zoom factor per second
-				float rotateSpeed = 90.0f;     // Degrees per second
-				float verticalSpeed = 30.0f;   // Y movement speed
-				float mouseWheelZoomSpeed = 0.1f;
-				float mousePanSensitivity = 0.5f;
-
-				// Smoothing
-				bool enableSmoothing = true;
-				float smoothingFactor = 0.15f;
-			} m_cameraSettings;
-
-			// Helper methods
-			void HandleCameraMovement(float deltaTime);
-			void HandleMouseInteraction();
-			void UpdateMeshRendering();
-			void UpdatePerformanceStats(float deltaTime);
-			void RenderDebugUI();
-			void RenderDebugStats();
-			void PlaceBlock(int screenX, int screenY);
-			void RemoveBlock(int screenX, int screenY);
-
-			// Initialization helpers
-			bool InitializeVoxelSystems();
-			bool InitializeRenderer();
-			void ConfigureInitialView();
+			// Utility
+			glm::vec3 SnapToGrid(const glm::vec3& pos, float gridSize = 1.0f);
+			uint32_t GenerateRandomColor();
+			uint32_t GenerateTerrainColor(float height, float maxHeight);
 		};
 
 	} // namespace Core

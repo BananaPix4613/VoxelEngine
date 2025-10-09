@@ -39,21 +39,33 @@ namespace VoxelEngine
 			// Packed color for tinting
 			uint32_t color;
 
+			static void init()
+			{
+				s_vertexLayout
+					.begin()
+					.add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+					.add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+					.add(bgfx::Attrib::Normal, 4, bgfx::AttribType::Uint8, true)
+					.add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+					.add(bgfx::Attrib::Color1, 4, bgfx::AttribType::Uint8, true)
+					.end();
+			}
+
 			// Constructor
-			VoxelVertex() = default;
+			/*VoxelVertex() = default;
 
 			VoxelVertex(float x, float y, float z, float u, float v,
 						uint32_t normal, uint8_t ao, uint32_t color)
 				: x(x), y(y), z(z), u(u), v(v), normal(normal),
-				ao(ao), skyLight(255), blockLight(0), padding(0), color(color)
-			{
-			}
+				ao(ao), skyLight(255), blockLight(0), padding(0), color(color) {}*/
 
 			// Pack normal vector into uint32_t
 			static uint32_t packNormal(float x, float y, float z);
 
 			// Unpack normal from uint32_t
 			static glm::vec3 unpackNormal(uint32_t packed);
+
+			static bgfx::VertexLayout s_vertexLayout;
 		};
 
 		// Face directions
@@ -93,10 +105,7 @@ namespace VoxelEngine
 					indices.reserve(indexCap);
 				}
 
-				bool empty() const
-				{
-					return vertices.empty();
-				}
+				bool empty() const { return vertices.empty(); }
 			};
 
 		private:
@@ -116,80 +125,36 @@ namespace VoxelEngine
 			uint32_t chunkVersion = 0;
 
 		public:
-			ChunkMesh(const ChunkPos& pos) : position(pos)
-			{
-			}
+			ChunkMesh(const ChunkPos& pos) : position(pos) {}
 
 			// Get mesh buffers
-			const MeshBuffer& getOpaqueMesh() const
-			{
-				return opaqueMesh;
-			}
-			const MeshBuffer& getTransparentMesh() const
-			{
-				return transparentMesh;
-			}
-			const MeshBuffer& getFoliageMesh() const
-			{
-				return foliageMesh;
-			}
+			const MeshBuffer& getOpaqueMesh() const { return opaqueMesh; }
+			const MeshBuffer& getTransparentMesh() const { return transparentMesh; }
+			const MeshBuffer& getFoliageMesh() const { return foliageMesh; }
 
-			MeshBuffer& getOpaqueMesh()
-			{
-				return opaqueMesh;
-			}
-			MeshBuffer& getTransparentMesh()
-			{
-				return transparentMesh;
-			}
-			MeshBuffer& getFoliageMesh()
-			{
-				return foliageMesh;
-			}
+			MeshBuffer& getOpaqueMesh() { return opaqueMesh; }
+			MeshBuffer& getTransparentMesh() { return transparentMesh; }
+			MeshBuffer& getFoliageMesh() { return foliageMesh; }
 
 			// Clear all mesh data
 			void clear();
 
 			// Check if mesh needs rebuild
-			bool needsRebuild(uint32_t currentChunkVersion) const
-			{
-				return chunkVersion != currentChunkVersion;
-			}
+			bool needsRebuild(uint32_t currentChunkVersion) const { return chunkVersion != currentChunkVersion; }
 
 			// Update version
-			void setVersion(uint32_t version)
-			{
-				chunkVersion = version;
-			}
+			void setVersion(uint32_t version) { chunkVersion = version; }
 
-			uint32_t getVersion() const
-			{
-				return chunkVersion;
-			}
+			uint32_t getVersion() const { return chunkVersion; }
 
 			// Get statistics
-			uint32_t getTriangleCount() const
-			{
-				return totalTriangles;
-			}
-			void setTriangleCount(uint32_t triangleCount)
-			{
-				totalTriangles = triangleCount;
-			}
-			uint32_t getVertexCount() const
-			{
-				return totalVertices;
-			}
-			void setVertexCount(uint32_t vertexCount)
-			{
-				totalVertices = vertexCount;
-			}
+			uint32_t getTriangleCount() const { return totalTriangles; }
+			void setTriangleCount(uint32_t triangleCount) { totalTriangles = triangleCount; }
+			uint32_t getVertexCount() const { return totalVertices; }
+			void setVertexCount(uint32_t vertexCount) { totalVertices = vertexCount; }
 			size_t getMemoryUsage() const;
 
-			const ChunkPos& getPosition() const
-			{
-				return position;
-			}
+			const ChunkPos& getPosition() const { return position; }
 		};
 
 		// ============================================================================
@@ -226,15 +191,10 @@ namespace VoxelEngine
 						 uint32_t color) const;
 
 		public:
-			SimpleMesher(const VoxelStorage* storage) : storage(storage)
-			{
-			}
+			SimpleMesher(const VoxelStorage* storage) : storage(storage) {}
 
 			void generateMesh(const Chunk* chunk, ChunkMesh& mesh) const override;
-			const char* getName() const override
-			{
-				return "SimpleMesher";
-			}
+			const char* getName() const override { return "SimpleMesher"; }
 		};
 
 		// Greedy meshing - combine adjacent faces into larger quads
@@ -327,9 +287,6 @@ namespace VoxelEngine
 			const VoxelStorage* storage;
 			Config config;
 
-			// VoxelVertex layout singleton
-			static bgfx::VertexLayout s_vertexLayout;
-
 			// Meshing strategies
 			std::unique_ptr<SimpleMesher> simpleMesher;
 			std::unique_ptr<GreedyMesher> greedyMesher;
@@ -350,11 +307,6 @@ namespace VoxelEngine
 		public:
 			MeshGenerator(const VoxelStorage* storage, const Config& config = Config());
 			~MeshGenerator() = default;
-
-			// ========== Reference Getters ==========
-
-			// VoxelVertex layout getter
-			static const bgfx::VertexLayout& getVertexLayout();
 
 			// ========== Mesh Generation ==========
 

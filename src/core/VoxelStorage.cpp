@@ -130,11 +130,11 @@ namespace VoxelEngine
 		{
 			bool hasNonAir = false;
 
-			for (uint8_t y = min.y; y <= max.y; ++y)
+			for (uint8_t y = min.pos.y; y <= max.pos.y; ++y)
 			{
-				for (uint8_t z = min.z; z <= max.z; ++z)
+				for (uint8_t z = min.pos.z; z <= max.pos.z; ++z)
 				{
-					for (uint8_t x = min.x; x <= max.x; ++x)
+					for (uint8_t x = min.pos.x; x <= max.pos.x; ++x)
 					{
 						LocalPos pos(x, y, z);
 						voxels[pos.toIndex()] = type;
@@ -439,29 +439,29 @@ namespace VoxelEngine
 
 			if (dir.x < 0)
 			{
-				sideDistX = (pos.x - voxelPos.x) * deltaDistX;
+				sideDistX = (pos.x - voxelPos.pos.x) * deltaDistX;
 			}
 			else
 			{
-				sideDistX = (voxelPos.x + 1.0f - pos.x) * deltaDistX;
+				sideDistX = (voxelPos.pos.x + 1.0f - pos.x) * deltaDistX;
 			}
 
 			if (dir.y < 0)
 			{
-				sideDistY = (pos.y - voxelPos.y) * deltaDistY;
+				sideDistY = (pos.y - voxelPos.pos.y) * deltaDistY;
 			}
 			else
 			{
-				sideDistY = (voxelPos.y + 1.0f - pos.y) * deltaDistY;
+				sideDistY = (voxelPos.pos.y + 1.0f - pos.y) * deltaDistY;
 			}
 
 			if (dir.z < 0)
 			{
-				sideDistZ = (pos.z - voxelPos.z) * deltaDistZ;
+				sideDistZ = (pos.z - voxelPos.pos.z) * deltaDistZ;
 			}
 			else
 			{
-				sideDistZ = (voxelPos.z + 1.0f - pos.z) * deltaDistZ;
+				sideDistZ = (voxelPos.pos.z + 1.0f - pos.z) * deltaDistZ;
 			}
 
 			// Track which side was hit for normal calculation
@@ -500,7 +500,7 @@ namespace VoxelEngine
 				// Move to next voxel
 				if (sideDistX < sideDistY && sideDistX < sideDistZ)
 				{
-					voxelPos.x += stepX;
+					voxelPos.pos.x += stepX;
 					distance = sideDistX;
 					sideDistX += deltaDistX;
 					hitSide = 0;
@@ -508,7 +508,7 @@ namespace VoxelEngine
 				}
 				else if (sideDistY < sideDistZ)
 				{
-					voxelPos.y += stepY;
+					voxelPos.pos.y += stepY;
 					distance = sideDistY;
 					sideDistY += deltaDistY;
 					hitSide = 1;
@@ -516,7 +516,7 @@ namespace VoxelEngine
 				}
 				else
 				{
-					voxelPos.z += stepZ;
+					voxelPos.pos.z += stepZ;
 					distance = sideDistZ;
 					sideDistZ += deltaDistZ;
 					hitSide = 2;
@@ -648,12 +648,12 @@ namespace VoxelEngine
 
 			// Neighbor positions: -X, +X, -Y, +Y, -Z, +Z
 			ChunkPos neighborPositions[6] = {
-				ChunkPos(pos.x - 1, pos.y, pos.z),     // -X
-				ChunkPos(pos.x + 1, pos.y, pos.z),     // +X
-				ChunkPos(pos.x, pos.y - 1, pos.z),     // -Y
-				ChunkPos(pos.x, pos.y + 1, pos.z),     // +Y
-				ChunkPos(pos.x, pos.y, pos.z - 1),     // -Z
-				ChunkPos(pos.x, pos.y, pos.z + 1)      // +Z
+				ChunkPos(pos.pos.x - 1, pos.pos.y, pos.pos.z),     // -X
+				ChunkPos(pos.pos.x + 1, pos.pos.y, pos.pos.z),     // +X
+				ChunkPos(pos.pos.x, pos.pos.y - 1, pos.pos.z),     // -Y
+				ChunkPos(pos.pos.x, pos.pos.y + 1, pos.pos.z),     // +Y
+				ChunkPos(pos.pos.x, pos.pos.y, pos.pos.z - 1),     // -Z
+				ChunkPos(pos.pos.x, pos.pos.y, pos.pos.z + 1)      // +Z
 			};
 
 			// Update this chunk's neighbors

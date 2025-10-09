@@ -1,7 +1,7 @@
 #pragma once
 #include "EngineMath.h"
 #include "VoxelStorage.h"
-#include "IsometricView.h"
+#include "Camera.h"
 #include "../core/platform//Threading.h"
 #include <functional>
 
@@ -12,7 +12,6 @@ namespace VoxelEngine
 	{
 
 		using namespace Core;
-		using namespace Rendering;
 
 		// ============================================================================
 		// Chunk Generation Interface
@@ -98,7 +97,7 @@ namespace VoxelEngine
 		private:
 			// Dependencies
 			VoxelStorage* storage;
-			IsometricView* view;
+			OrthoCamera* camera;
 			std::unique_ptr<IChunkGenerator> generator;
 
 			// Configuration
@@ -144,7 +143,7 @@ namespace VoxelEngine
 
 		public:
 			ChunkLoader(VoxelStorage* storage,
-						IsometricView* view,
+						OrthoCamera* view,
 						std::unique_ptr<IChunkGenerator> generator,
 						const Config& config = Config());
 

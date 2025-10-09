@@ -15,11 +15,11 @@ namespace VoxelEngine
 		// ============================================================================
 
 		ChunkLoader::ChunkLoader(VoxelStorage* storage,
-								 IsometricView* view,
+								 OrthoCamera* camera,
 								 std::unique_ptr<IChunkGenerator> generator,
 								 const Config& config)
 			: storage(storage)
-			, view(view)
+			, camera(camera)
 			, generator(std::move(generator))
 			, config(config)
 			, lastViewCenter(0, 0, 0)
@@ -29,14 +29,14 @@ namespace VoxelEngine
 				threadPool = std::make_unique<ThreadPool>(this->config.workerThreadCount);
 			}
 
-			// Initialize view tracking
-			if (view)
+			// Initialize camera tracking
+			if (camera)
 			{
-				glm::vec2 center = view->getCenter();
+				glm::vec2 center = camera->getTarget();
 				lastViewCenter = ChunkPos(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
-										  static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
+										  static_cast<int32_t>(camera->getViewY()) >> CHUNK_SIZE_SHIFT,
 										  static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
-				lastZoom = view->getZoom();
+				lastZoom = camera->getZoom();
 			}
 		}
 
@@ -66,14 +66,14 @@ namespace VoxelEngine
 
 		void ChunkLoader::update(float deltaTime)
 		{
-			if (!view || !storage || isPaused.Load()) return;
+			if (!camera || !storage || isPaused.Load()) return;
 
 			// Check if view has changed significantly
-			glm::vec2 currentCenter = view->getCenter();
-			float currentZoom = view->getZoom();
+			glm::vec2 currentCenter = camera->getTarget();
+			float currentZoom = camera->getZoom();
 
 			ChunkPos currentViewCenter(static_cast<int32_t>(currentCenter.x) >> CHUNK_SIZE_SHIFT,
-									   static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
+									   static_cast<int32_t>(camera->getViewY()) >> CHUNK_SIZE_SHIFT,
 									   static_cast<int32_t>(currentCenter.y) >> CHUNK_SIZE_SHIFT);
 
 			bool viewChanged = (currentViewCenter.manhattanDistance(lastViewCenter) > 0) ||
@@ -98,11 +98,11 @@ namespace VoxelEngine
 
 		void ChunkLoader::updateLoadQueues()
 		{
-			if (!view) return;
+			if (!camera) return;
 
-			glm::vec2 center = view->getCenter();
+			glm::vec2 center = camera->getTarget();
 			ChunkPos viewCenter(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
-								static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
+								static_cast<int32_t>(camera->getViewY()) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
 
 			int loadDist = getEffectiveLoadDistance();
@@ -358,18 +358,19 @@ namespace VoxelEngine
 
 		float ChunkLoader::calculatePriority(const ChunkPos& pos) const
 		{
-			if (!view) return 1000.0f; // Low priority if no view
+			if (!camera) return 1000.0f; // Low priority if no view
 
-			glm::vec2 center = view->getCenter();
-			ChunkPos viewCenter(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
-								static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
-								static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
+			glm::vec2 center = camera->getTarget();
+			ChunkPos viewCenter(glm::vec3(
+				static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
+				static_cast<int32_t>(camera->getViewY()) >> CHUNK_SIZE_SHIFT,
+				static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT));
 
 			// Use manhattan distance for diamond pattern
 			float distance = static_cast<float>(pos.manhattanDistance(viewCenter));
 
 			// Adjust priority based on zoom (closer zoom = higher priority for nearby chunks)
-			float zoom = view->getZoom();
+			float zoom = camera->getZoom();
 			float zoomFactor = 1.0f / (zoom + 0.1f); // Prevent division by zero
 
 			// Lower values = higher priority
@@ -378,10 +379,10 @@ namespace VoxelEngine
 
 		int ChunkLoader::getEffectiveLoadDistance() const
 		{
-			if (!config.zoomAwareLoading || !view)
+			if (!config.zoomAwareLoading || !camera)
 				return config.loadDistance;
 
-			float zoom = view->getZoom();
+			float zoom = camera->getZoom();
 			float adjustedDistance = config.loadDistance * (1.0f - config.zoomLoadMultiplier * (1.0f - 1.0f / zoom));
 			return std::max(1, static_cast<int>(adjustedDistance));
 		}
@@ -402,11 +403,11 @@ namespace VoxelEngine
 			}
 
 			// Check if within load distance
-			if (!view) return false;
+			if (!camera) return false;
 
-			glm::vec2 center = view->getCenter();
+			glm::vec2 center = camera->getTarget();
 			ChunkPos viewCenter(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
-								static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
+								static_cast<int32_t>(camera->getViewY()) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
 
 			return pos.manhattanDistance(viewCenter) <= getEffectiveLoadDistance();
@@ -414,11 +415,11 @@ namespace VoxelEngine
 
 		bool ChunkLoader::shouldUnloadChunk(const ChunkPos& pos) const
 		{
-			if (!view) return true;
+			if (!camera) return true;
 
-			glm::vec2 center = view->getCenter();
+			glm::vec2 center = camera->getTarget();
 			ChunkPos viewCenter(static_cast<int32_t>(center.x) >> CHUNK_SIZE_SHIFT,
-								static_cast<int32_t>(view->getViewY()) >> CHUNK_SIZE_SHIFT,
+								static_cast<int32_t>(camera->getViewY()) >> CHUNK_SIZE_SHIFT,
 								static_cast<int32_t>(center.y) >> CHUNK_SIZE_SHIFT);
 
 			return pos.manhattanDistance(viewCenter) > config.unloadDistance;
@@ -441,7 +442,9 @@ namespace VoxelEngine
 						for (int dy = -config.verticalLoadDistance / 2;
 							 dy <= config.verticalLoadDistance / 2; ++dy)
 						{
-							chunks.emplace_back(center.x + dx, center.y + dy, center.z + dz);
+							chunks.emplace_back(center.pos.x + dx,
+												center.pos.y + dy,
+												center.pos.z + dz);
 						}
 					}
 				}

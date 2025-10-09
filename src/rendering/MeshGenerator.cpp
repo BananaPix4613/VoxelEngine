@@ -13,7 +13,7 @@ namespace VoxelEngine
 
 		using namespace Core;
 
-        bgfx::VertexLayout MeshGenerator::s_vertexLayout;
+        bgfx::VertexLayout VoxelVertex::s_vertexLayout;
 
         // ============================================================================
         // Chunk Mesh
@@ -193,9 +193,9 @@ namespace VoxelEngine
                 VoxelVertex vertex;
 
                 // Position relative to chunk origin
-                vertex.x = pos.x + FACE_VERTICES[dir][i][0];
-                vertex.y = pos.y + FACE_VERTICES[dir][i][1];
-                vertex.z = pos.z + FACE_VERTICES[dir][i][2];
+                vertex.x = pos.pos.x + FACE_VERTICES[dir][i][0];
+                vertex.y = pos.pos.y + FACE_VERTICES[dir][i][1];
+                vertex.z = pos.pos.z + FACE_VERTICES[dir][i][2];
 
                 // Texture coordinates
                 glm::vec2 uv = atlasUV.getCornerUV(i);
@@ -219,16 +219,16 @@ namespace VoxelEngine
                 buffer.vertices.push_back(vertex);
             }
 
-            // Add indices for two triangles (counter-clockwise winding)
-            // Triangle 1: 0-1-2
+            // Add indices for two triangles (clockwise winding)
+            // Triangle 1: 2-0-1
+            buffer.indices.push_back(baseVertexIndex + 2);
             buffer.indices.push_back(baseVertexIndex + 0);
             buffer.indices.push_back(baseVertexIndex + 1);
-            buffer.indices.push_back(baseVertexIndex + 2);
 
-            // Triangle 2: 0-2-3
-            buffer.indices.push_back(baseVertexIndex + 0);
-            buffer.indices.push_back(baseVertexIndex + 2);
+            // Triangle 2: 1-3-2
+            buffer.indices.push_back(baseVertexIndex + 1);
             buffer.indices.push_back(baseVertexIndex + 3);
+            buffer.indices.push_back(baseVertexIndex + 2);
 
             // Update counts
             buffer.vertexCount += 4;
@@ -777,21 +777,6 @@ namespace VoxelEngine
             // Initialize meshing strategies
             simpleMesher = std::make_unique<SimpleMesher>(storage);
             greedyMesher = std::make_unique<GreedyMesher>(storage);
-        }
-
-        const bgfx::VertexLayout& MeshGenerator::getVertexLayout()
-        {
-            static std::once_flag initialized;
-            std::call_once(initialized, []() {
-                s_vertexLayout.begin()
-                    .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
-                    .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
-                    .add(bgfx::Attrib::Normal, 4, bgfx::AttribType::Uint8, true)
-                    .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
-                    .add(bgfx::Attrib::Color1, 4, bgfx::AttribType::Uint8, true)
-                    .end();
-                           });
-            return s_vertexLayout;
         }
 
         ChunkMesh* MeshGenerator::getMesh(const ChunkPos& pos)

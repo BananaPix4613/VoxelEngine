@@ -296,8 +296,8 @@ namespace VoxelEngine
             const Core::ChunkPos& pos = chunk->getPosition();
 
             // Use batch generation for better performance
-            float worldX = pos.x * CHUNK_SIZE;
-            float worldZ = pos.z * CHUNK_SIZE;
+            float worldX = pos.pos.x * CHUNK_SIZE;
+            float worldZ = pos.pos.z * CHUNK_SIZE;
 
             // Generate base heightmap using FastNoise2 batch processing
             std::vector<float> baseHeights(CHUNK_SIZE * CHUNK_SIZE);
@@ -340,9 +340,9 @@ namespace VoxelEngine
                 {
                     for (int x = 0; x < CHUNK_SIZE; ++x)
                     {
-                        int worldY = pos.y * CHUNK_SIZE + y;
-                        int worldX = pos.x * CHUNK_SIZE + x;
-                        int worldZ = pos.z * CHUNK_SIZE + z;
+                        int worldY = pos.pos.y * CHUNK_SIZE + y;
+                        int worldX = pos.pos.x * CHUNK_SIZE + x;
+                        int worldZ = pos.pos.z * CHUNK_SIZE + z;
 
                         float terrainHeight = heightmap[z * CHUNK_SIZE + x];
                         Core::LocalPos localPos(x, y, z);
@@ -383,9 +383,9 @@ namespace VoxelEngine
 
             // Generate cave noise for entire chunk at once for better performance
             std::vector<float> caveNoise(CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE);
-            float worldX = pos.x * CHUNK_SIZE;
-            float worldY = pos.y * CHUNK_SIZE;
-            float worldZ = pos.z * CHUNK_SIZE;
+            float worldX = pos.pos.x * CHUNK_SIZE;
+            float worldY = pos.pos.y * CHUNK_SIZE;
+            float worldZ = pos.pos.z * CHUNK_SIZE;
 
             m_caveNoise->GenUniformGrid3D(caveNoise.data(), worldX, worldY, worldZ,
                                           CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE,
@@ -443,14 +443,14 @@ namespace VoxelEngine
             {
                 for (int x = 0; x < CHUNK_SIZE; ++x)
                 {
-                    int worldX = pos.x * CHUNK_SIZE + x;
-                    int worldZ = pos.z * CHUNK_SIZE + z;
+                    int worldX = pos.pos.x * CHUNK_SIZE + x;
+                    int worldZ = pos.pos.z * CHUNK_SIZE + z;
 
                     float terrainHeight = heightmap[z * CHUNK_SIZE + x];
                     int terrainY = (int)terrainHeight;
 
                     // Only place vegetation on chunks that contain the surface
-                    if (terrainY < pos.y * CHUNK_SIZE || terrainY >= (pos.y + 1) * CHUNK_SIZE)
+                    if (terrainY < pos.pos.y * CHUNK_SIZE || terrainY >= (pos.pos.y + 1) * CHUNK_SIZE)
                     {
                         continue;
                     }
@@ -464,7 +464,7 @@ namespace VoxelEngine
 
                     if (treeChance < biome.treeFrequency * 0.1f)
                     {
-                        int localY = terrainY - pos.y * CHUNK_SIZE;
+                        int localY = terrainY - pos.pos.y * CHUNK_SIZE;
                         if (localY >= 0 && localY < CHUNK_SIZE - 3)
                         {
                             placeTree(chunk, x, localY + 1, z);
@@ -593,7 +593,7 @@ namespace VoxelEngine
                 {
                     for (int x = 0; x < CHUNK_SIZE; ++x)
                     {
-                        int worldY = pos.y * CHUNK_SIZE + y;
+                        int worldY = pos.pos.y * CHUNK_SIZE + y;
                         Core::LocalPos localPos(x, y, z);
 
                         if (worldY < m_groundLevel - 1)
@@ -625,9 +625,9 @@ namespace VoxelEngine
                 {
                     for (int x = 0; x < CHUNK_SIZE; ++x)
                     {
-                        int worldX = pos.x * CHUNK_SIZE + x;
-                        int worldY = pos.y * CHUNK_SIZE + y;
-                        int worldZ = pos.z * CHUNK_SIZE + z;
+                        int worldX = pos.pos.x * CHUNK_SIZE + x;
+                        int worldY = pos.pos.y * CHUNK_SIZE + y;
+                        int worldZ = pos.pos.z * CHUNK_SIZE + z;
 
                         Core::LocalPos localPos(x, y, z);
 

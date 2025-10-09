@@ -664,6 +664,13 @@ namespace VoxelEngine
 		return static_cast<uint32_t>(m_tasks.size());
 	}
 
+	void ThreadPool::ClearQueue()
+	{
+		std::lock_guard<std::mutex> lock(m_queueMutex);
+		std::queue<TaskFunction> empty;
+		m_tasks.swap(empty);
+	}
+
 	void ThreadPool::SetThreadPriority(ThreadPriority priority)
 	{
 		m_threadPriority = priority;

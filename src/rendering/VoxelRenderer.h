@@ -16,6 +16,10 @@ namespace VoxelEngine
 	namespace Rendering
 	{
 
+		using namespace Core;
+
+		//bgfx::VertexLayout VoxelVertex::s_vertexLayout;
+
 		// ============================================================================
 		// Voxel Renderer using BGFX
 		// ============================================================================
@@ -32,7 +36,7 @@ namespace VoxelEngine
 				float fogStart = 50.0f;
 				float fogEnd = 200.0f;
 				uint32_t fogColor = 0xFFCCCCCC;
-				uint32_t clearColor = 0xFF87CEEB; // Sky blue
+				uint32_t clearColor = 0x303030ff; // Dark grey
 			};
 
 			// Debug rendering modes
@@ -66,15 +70,9 @@ namespace VoxelEngine
 			void toggleChunkBounds();
 			void enableForceSimpleShader(bool enable);
 
-			const DebugSettings& getDebugSettings() const
-			{
-				return m_debugSettings;
-			}
+			const DebugSettings& getDebugSettings() const { return m_debugSettings; }
 
 		private:
-			// Vertex layout reference for voxel meshes
-			const bgfx::VertexLayout& m_vertexLayout;
-
 			// Shader programs
 			bgfx::ProgramHandle m_opaqueProgram;
 			bgfx::ProgramHandle m_transparentProgram;
@@ -87,16 +85,14 @@ namespace VoxelEngine
 			bgfx::ProgramHandle m_debugNormalsProgram;
 
 			// Uniforms
-			bgfx::UniformHandle m_fogParamsUniform;
 			bgfx::UniformHandle m_lightDirUniform;
+			bgfx::UniformHandle m_ambientColorUniform;
+			bgfx::UniformHandle m_fogParamsUniform;
 			bgfx::UniformHandle m_timeUniform;
+			bgfx::UniformHandle m_textureUniform;
 
 			// Debug uniforms
 			bgfx::UniformHandle m_debugColorUniform;
-
-			// Texture atlas
-			//bgfx::TextureHandle m_textureAtlas;
-			bgfx::UniformHandle m_textureUniform;
 
 			// Debug geometry
 			bgfx::VertexBufferHandle m_chunkBoundsVB;
@@ -131,12 +127,9 @@ namespace VoxelEngine
 			std::unordered_map<Core::ChunkPos, ChunkRenderData> m_chunkBuffers;
 			Mutex m_chunkMutex;
 
-			// Texture management
-			std::unique_ptr<TextureAtlas> m_textureAtlas;
-			VoxelTextureManager m_textureManager;
-
-			// File system singleton
+			// Singletons
 			FileSystem& s_fileSystem;
+			VoxelTextureManager& s_textureManager;
 
 			// View and projection matrices
 			glm::mat4 m_viewMatrix;
@@ -151,6 +144,9 @@ namespace VoxelEngine
 			// Window dimensions
 			uint32_t m_width = 1920;
 			uint32_t m_height = 1080;
+
+			// Reset flags
+			uint32_t m_resetFlags;
 
 			// Performance counters
 			struct Stats
@@ -178,46 +174,31 @@ namespace VoxelEngine
 
 			void setViewMatrix(const glm::mat4& view);
 			void setProjectionMatrix(const glm::mat4& proj);
-			void setViewProjectionMatrix(const glm::mat4& viewProj);
+			void setViewProjectionMatrix(const glm::mat4& view, const glm::mat4& proj);
 
 			// ========== Chunk Rendering ==========
 
 			// Upload mesh data to GPU buffers
-			void uploadChunkMesh(const Core::ChunkPos& pos, const ChunkMesh* mesh);
+			void uploadChunkMesh(const ChunkPos& pos, const ChunkMesh* mesh);
 
 			// Render a chunk mesh
 			void renderChunkMesh(const ChunkMesh* mesh, int lodLevel = 0);
 
 			// Render chunk at position
-			void renderChunk(const Core::ChunkPos& pos, int lodLevel = 0);
+			void renderChunk(const ChunkPos& pos, int lodLevel = 0);
 
 			// Batch render multiple chunks
 			void renderChunks(const std::vector<Core::ChunkPos>& chunks);
 
 			// ========== Settings ==========
 
-			const Settings& getSettings() const
-			{
-				return m_settings;
-			}
-			void setSettings(const Settings& settings)
-			{
-				m_settings = settings;
-			}
+			const Settings& getSettings() const { return m_settings; }
+			void setSettings(const Settings& settings) { m_settings = settings; }
 
-			void setWireframeMode(bool enabled)
-			{
-				m_wireframeMode = enabled;
-			}
-			bool isWireframeMode() const
-			{
-				return m_wireframeMode;
-			}
+			void setWireframeMode(bool enabled) { m_wireframeMode = enabled; }
+			bool isWireframeMode() const { return m_wireframeMode; }
 
-			void setClearColor(uint32_t color)
-			{
-				m_settings.clearColor = color;
-			}
+			void setClearColor(uint32_t color) { m_settings.clearColor = color; }
 
 			// ========== Window Management ==========
 
@@ -225,14 +206,8 @@ namespace VoxelEngine
 
 			// ========== Statistics ==========
 
-			const Stats& getStats() const
-			{
-				return m_stats;
-			}
-			void resetStats()
-			{
-				m_stats = {};
-			}
+			const Stats& getStats() const { return m_stats; }
+			void resetStats() { m_stats = {}; }
 
 			// ========== Debug Rendering ==========
 
@@ -243,9 +218,6 @@ namespace VoxelEngine
 		private:
 			// Load shaders from embedded data or files
 			bool loadShaders();
-
-			// Create texture atlas
-			bool createTextureAtlas();
 
 			// Convert mesh to GPU buffers
 			ChunkRenderData createRenderDataSafe(const ChunkMesh* mesh);

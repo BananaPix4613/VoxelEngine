@@ -21,8 +21,9 @@ REM Create base output directory
 if not exist %BASE_OUTPUT_DIR% mkdir %BASE_OUTPUT_DIR%
 
 REM List of shaders to compile
-set VERTEX_SHADERS=vs_voxel
-set FRAGMENT_SHADERS=fs_voxel_opaque fs_voxel_transparent fs_voxel_foliage
+set VERTEX_SHADERS=vs_voxel vs_shadow vs_debug
+set FRAGMENT_SHADERS=fs_voxel fs_shadow fs_debug
+set COMPUTE_SHADERS=cs_hiz_downsample cs_occlusion_test
 
 echo.
 echo Compiling shaders for all renderer backends...
@@ -53,6 +54,15 @@ for %%s in (%FRAGMENT_SHADERS%) do (
     if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for DirectX 11
 )
 
+REM Compile compute shaders for DX11
+for %%s in (%COMPUTE_SHADERS%) do (
+    echo   Compiling %%s.sc for DirectX 11...
+    %SHADERC% -f %INPUT_DIR%\%%s.sc -o %OUTPUT_DIR%\%%s.bin ^
+        --type compute --platform windows --profile s_5_0 ^
+        -i %BGFX_PATH%\src
+    if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for DirectX 11
+)
+
 REM ========================================
 REM DirectX 12 (Windows)
 REM ========================================
@@ -75,6 +85,15 @@ for %%s in (%FRAGMENT_SHADERS%) do (
     %SHADERC% -f %INPUT_DIR%\%%s.sc -o %OUTPUT_DIR%\%%s.bin ^
         --type fragment --platform windows --profile s_5_0 ^
         -i %BGFX_PATH%\src --varyingdef %INPUT_DIR%\varying.def.sc
+    if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for DirectX 12
+)
+
+REM Compile compute shaders for DX12
+for %%s in (%COMPUTE_SHADERS%) do (
+    echo   Compiling %%s.sc for DirectX 12...
+    %SHADERC% -f %INPUT_DIR%\%%s.sc -o %OUTPUT_DIR%\%%s.bin ^
+        --type compute --platform windows --profile s_5_0 ^
+        -i %BGFX_PATH%\src
     if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for DirectX 12
 )
 
@@ -103,6 +122,15 @@ for %%s in (%FRAGMENT_SHADERS%) do (
     if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for OpenGL
 )
 
+REM Compile compute shaders for OpenGL
+for %%s in (%COMPUTE_SHADERS%) do (
+    echo   Compiling %%s.sc for OpenGL...
+    %SHADERC% -f %INPUT_DIR%\%%s.sc -o %OUTPUT_DIR%\%%s.bin ^
+        --type compute --platform windows --profile 430 ^
+        -i %BGFX_PATH%\src
+    if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for OpenGL
+)
+
 REM ========================================
 REM Vulkan (SPIR-V)
 REM ========================================
@@ -125,6 +153,15 @@ for %%s in (%FRAGMENT_SHADERS%) do (
     %SHADERC% -f %INPUT_DIR%\%%s.sc -o %OUTPUT_DIR%\%%s.bin ^
         --type fragment --platform linux --profile spirv ^
         -i %BGFX_PATH%\src --varyingdef %INPUT_DIR%\varying.def.sc
+    if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for Vulkan
+)
+
+REM Compile compute shaders for Vulkan
+for %%s in (%COMPUTE_SHADERS%) do (
+    echo   Compiling %%s.sc for Vulkan...
+    %SHADERC% -f %INPUT_DIR%\%%s.sc -o %OUTPUT_DIR%\%%s.bin ^
+        --type compute --platform windows --profile spirv ^
+        -i %BGFX_PATH%\src
     if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for Vulkan
 )
 
@@ -153,6 +190,15 @@ for %%s in (%FRAGMENT_SHADERS%) do (
     if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for Metal
 )
 
+REM Compile compute shaders for Metal
+for %%s in (%COMPUTE_SHADERS%) do (
+    echo   Compiling %%s.sc for Metal...
+    %SHADERC% -f %INPUT_DIR%\%%s.sc -o %OUTPUT_DIR%\%%s.bin ^
+        --type compute --platform windows --profile metal ^
+        -i %BGFX_PATH%\src
+    if errorlevel 1 echo     WARNING: Failed to compile %%s.sc for Metal
+)
+
 echo.
 echo ========================================
 echo Shader compilation complete!
@@ -165,7 +211,7 @@ echo   OpenGL:      %BASE_OUTPUT_DIR%\glsl\
 echo   Vulkan:      %BASE_OUTPUT_DIR%\spirv\
 echo   Metal:       %BASE_OUTPUT_DIR%\metal\
 echo.
-echo Total shaders compiled: %VERTEX_SHADERS% + %FRAGMENT_SHADERS% x 5 renderers
+echo Total shaders compiled: %VERTEX_SHADERS% + %FRAGMENT_SHADERS% + %COMPUTE_SHADERS% x 5 renderers
 echo.
 
 REM Optional: List compiled files
