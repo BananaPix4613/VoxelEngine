@@ -34,7 +34,7 @@ public:
     void setTexture(const bgfx::UniformHandle handle, uint8_t stage, bgfx::TextureHandle texture);
 
     // Get the program handle
-    bgfx::ProgramHandle getHandle() const { return m_program; }
+    bgfx::ProgramHandle getProgram() const { return m_program; }
     bool isValid() const { return bgfx::isValid(m_program); }
     bool isCompute() const { return m_isCompute; }
 

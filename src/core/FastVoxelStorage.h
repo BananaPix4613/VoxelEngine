@@ -9,6 +9,25 @@
 #include <unordered_map>
 #include <glm/glm.hpp>
 
+/**
+ * FastVoxelStorage.h
+ * 
+ * OCTREE-BASED VOXEL STORAGE SYSTEM
+ * 
+ * Architecture:
+ * - Pure voxel data (position + color) stored in octree nodes
+ * - Each node holds minimum 1,000,000 voxels before splitting
+ * - Splits into 8 children when limit reached
+ * - "Cliff notes" (512-voxel summary) generated at split time for instant LOD
+ * - Cache stored ONLY at leaf nodes, cliff notes at branch nodes
+ * - No versioning, no change tracking - bebuild on modify
+ * 
+ * Pipeline Integration:
+ * 1. World Gen: addVoxels() -> nodes auto-split at 1M
+ * 2. Render: extractVisibleFaces() -> uses frustum + screen-space LOD
+ * 3. LOD: Cliff notes vs. detailed decision based on screen projection
+ */
+
 namespace std
 {
 	template<>
@@ -16,7 +35,7 @@ namespace std
 	{
 		std::size_t operator()(const glm::ivec3& v) const noexcept
 		{
-			// FNV-1a hash
+			// FNV-1a hash for spatial hashing
 			std::size_t hash = 2166136261u;
 			hash = (hash ^ static_cast<std::size_t>(v.x)) * 16777619u;
 			hash = (hash ^ static_cast<std::size_t>(v.y)) * 16777619u;
@@ -34,337 +53,443 @@ namespace VoxelEngine
 
 		using namespace Core;
 
-		// Voxel Data Structure
-		struct Voxel
-		{
-			glm::vec3 position;  // World position (12 bytes)
-			uint32_t color;      // ARGB color (4 bytes)
+		//=============================================================================
+		// CACHE NODE - OCTREE STORAGE UNIT
+		//=============================================================================
 
-			Voxel() : position(0.0f), color(0xFFFFFFFF) {}
-			Voxel(const glm::vec3& pos, uint32_t col) : position(pos), color(col) {}
-
-			// For fast sorting and spatial queries
-			bool operator<(const Voxel& other) const
-			{
-				// Z-X-Y ordering for cache locality
-				if (position.z != other.position.z) return position.z < other.position.z;
-				if (position.x != other.position.x) return position.x < other.position.x;
-				return position.y < other.position.y;
-			}
-		};
-
-		// Cache Node - Core storage unit for voxels
+		/**
+		 * Octree node storing voxels or child nodes
+		 * 
+		 * Storage Strategy:
+		 * - LEAF NODE: Has cache vector with <= 1M voxels
+		 * - BRANCH NODE: Has 8 children + cliff notes (512 voxels)
+		 * - Cache cleared after split to save memory
+		 * - Cliff notes provide instant low-res preview
+		 * 
+		 * Memory per node:
+		 * - Leaf: ~16 MB (1M voxels)
+		 * - Branch: ~8 KB (512 cliff note voxels)
+		 */
 		class CacheNode
 		{
 		public:
-			static constexpr size_t CACHE_LIMIT = 1000000;  // 1M voxels per node
-			static constexpr size_t CLIFF_NOTES_SIZE = 512; // Downsampled LOD data
+			// Node splits at 1 million voxels
+			static constexpr size_t CACHE_LIMIT = 1000000;
+
+			// Cliff notes: 512 representative voxels for LOD
+			static constexpr size_t CLIFF_NOTES_SIZE = 512;
 
 		private:
-			// Spatial bounds
+			// Spatial bounds of this node
 			AABB bounds;
 
-			// Voxel storage - using pointer for pool allocation
+			// Voxel storage (leaf nodes only)
+			// Uses pool allocation from VoxelMemoryManager
 			std::vector<Voxel>* cache;
 
-			// LOD representation (cliff notes)
+			// LOD representation (branch nodes only)
+			// Generated when node splits, provides instant preview
 			std::vector<Voxel>* cliffNotes;
 
-			// Octree children
+			// Octree children (branch nodes only)
 			std::array<std::unique_ptr<CacheNode>, 8> children;
 
-			// Node metadata
+			// Node state
 			bool hasChildren;
 			uint32_t voxelCount;
-			uint32_t version;  // For change tracking
 
-			// Memory manager reference
+			// Memory manager for pool allocation
 			VoxelMemoryManager* memManager;
-
-			// Thread safety
-			mutable ReadWriteLock rwLock;
 
 		public:
 			CacheNode(const AABB& nodeBounds, VoxelMemoryManager* manager);
 			~CacheNode();
 
-			// Voxel Operations
-			// Add single voxel
+			//=========================================================================
+			// VOXEL OPERATIONS
+			//=========================================================================
+
+			/**
+			 * Add voxel to this node or appropriate child
+			 * 
+			 * Behavior:
+			 * - If leaf: Add to cache, split if exceeds CACHE_LIMIT
+			 * - If branch: Route to appropriate child octant
+			 * 
+			 * Called by: FastVoxelStorage::addVoxels()
+			 */
 			bool addVoxel(const Voxel& voxel);
 
-			// Add batch of voxels
+			/**
+			 * Add batch of voxels efficiently
+			 * 
+			 * Sorts voxels by octant for optimal insertion
+			 * Called during world generation
+			 */
 			void addVoxels(const std::vector<Voxel>& voxels);
 
-			// Remove voxel at position (returns true if found)
+			/**
+			 * Remove voxel at position (if exists)
+			 * Returns true if voxel was found and removed
+			 */
 			bool removeVoxel(const glm::vec3& position);
 
-			// Query voxel at position
-			const Voxel* getVoxel(const glm::vec3& position) const;
-
-			// Get all voxels in region
+			/**
+			 * Get all voxels within region
+			 * 
+			 * Fast operation: "Looping through flat ~16 MB list is instant"
+			 * Returns copy of voxels for thread safety
+			 */
 			std::vector<Voxel> getVoxelsInRegion(const AABB& region) const;
 
-			// Node Management
-			// Split node when cache exceeds limit
+			//=========================================================================
+			// FACE EXTRACTION (Core Pipeline Operation)
+			//=========================================================================
+
+			/**
+			 * Extract visible faces for rendering
+			 * 
+			 * CRITICAL PATH - Most performance-sensitive operation
+			 * 
+			 * Algorithm:
+			 * 1. Test frustum culling (OUTSIDE/INSIDE/INTERSECT)
+			 * 2. Decide LOD: shouldUseCliffNotes() based on screen projection
+			 * 3. If cliff notes: Extract from 512-voxel summary
+			 * 4. If detailed: Extract from full cache using bury algorithm
+			 * 5. Recurse to children if INTERSECT
+			 * 
+			 * @param batch Output face batch (modified in-place for efficiency)
+			 * @param frustum View frustum for culling
+			 * @param cameraPos Camera position for LOD calculation
+			 * @param screenWidth Screen width in pixels
+			 * @param screenHeight Screen height in pixels
+			 * @param viewProj View-projection matrix for screen projection
+			 * 
+			 * Called by: FastVoxelStorage::extractVisibleFaces()
+			 */
+			void extractFaces(FaceBatch& batch,
+							  const Frustum& frustum,
+							  const glm::vec3& cameraPos,
+							  int screenWidth,
+							  int screenHeight,
+							  const glm::mat4& viewProj) const;
+
+			//=========================================================================
+			// LOD DECISION (Screen-Space Based)
+			//=========================================================================
+
+			/**
+			 * Decide if cliff notes should be used for this node
+			 * 
+			 * CORE REQUIREMENT: Screen-space LOD, not distance-based
+			 * 
+			 * Decision:
+			 * - Project node bounds (8 corners) to screen space
+			 * - Calculate screen-space width/height in pixels
+			 * - If longestEdgeOnScreen > nodeResolution: Use detailed geometry
+			 * - Else: Use cliff notes
+			 * 
+			 * This ensures far nodes use cliff notes, near nodes use full detail
+			 * 
+			 * @return true if cliff notes should be used (low detail)
+			 */
+			bool shouldUseCliffNotes(const glm::vec3& cameraPos,
+									 int screenWidth,
+									 int screenHeight,
+									 const glm::mat4& viewProj) const;
+
+			//=========================================================================
+			// OCTREE OPERATIONS
+			//=========================================================================
+
+			/**
+			 * Check if node needs splitting
+			 * Called after voxel insertion
+			 */
+			bool needsSplit() const
+			{
+				return !hasChildren && cache && cache->size() > CACHE_LIMIT;
+			}
+
+			/**
+			 * Split node into 8 children
+			 * 
+			 * CRITICAL OPERATION - Cliff notes generated here!
+			 * 
+			 * Steps:
+			 * 1. Create 8 child nodes with octant bounds
+			 * 2. Distribute voxels to children by position
+			 * 3. GENERATE CLIFF NOTES (512-voxel summary)
+			 * 4. Clear parent cache to save memory
+			 * 5. Set hasChildren = true
+			 * 
+			 * After split:
+			 * - Parent has cliff notes only
+			 * - Children have detailed caches
+			 * - Tree can handle billions of voxels via recursion
+			 */
 			void split();
 
-			// Merge children if total voxels below threshold
-			void tryMerge();
-
-			// Generate cliff notes (LOD data)
+			/**
+			 * Generate cliff notes from children's data
+			 * 
+			 * Downsampling strategy:
+			 * - Count total voxels in all children
+			 * - Calculate skip factor: totalVoxels / CLIFF_NOTES_SIZE
+			 * - Take every Nth voxel to create 512-voxel summary
+			 * 
+			 * Called by: split()
+			 */
 			void generateCliffNotes();
 
-			// Clear all voxels
-			void clear();
+			//=========================================================================
+			// QUERIES
+			//=========================================================================
 
-			// Create packed face from voxel
-			PackedFace createPackedFace(const Voxel& voxel, FaceAxis axis) const;
-
-			// Face Extraction
-			// Extract visible faces from this node
-			void extractFaces(FaceBatch& batch, int lodLevel = 0) const;
-
-			// Extract faces with culling against frustum
-			void extractFacesCulled(FaceBatch& batch, const Frustum& frustum, int lodLevel = 0) const;
-
-			// Queries
 			bool isLeaf() const { return !hasChildren; }
-			bool isEmpty() const { return voxelCount == 0; }
-			bool needsSplit() const { return cache && cache->size() > CACHE_LIMIT; }
-
-			const std::array<std::unique_ptr<CacheNode>, 8>& getChildren() const { return children; }
-			const AABB& getBounds() const { return bounds; }			
+			bool hasCliffNotes() const { return cliffNotes != nullptr; }
 			uint32_t getVoxelCount() const { return voxelCount; }
-			uint32_t getVersion() const { return version; }
+			const AABB& getBounds() const { return bounds; }
+			const std::array<std::unique_ptr<CacheNode>, 8>& getChildren() const { return children; }
 
-			// Helper to determine which octant a position belongs to
+			/**
+			 * Calculate which octant (0-7) a position belongs to
+			 * Used during voxel insertion and octree traversal
+			 */
 			int getOctant(const glm::vec3& pos) const;
 
-			// Get memory usage in bytes
-			size_t getMemoryUsage() const;
-
-			// LOD Support
-			const std::vector<Voxel>* getCliffNotes() const { return cliffNotes; }
-			bool hasCliffNotes() const { return cliffNotes != nullptr; }
-
-			// Determine if should use cliff notes based on screen projection
-			bool shouldUseCliffNotes(const glm::mat4& mvp, float screenHeight) const;
+			/**
+			 * Get bounds of child octant
+			 */
+			AABB getChildBounds(int octant) const;
 
 		private:
-			// Recursive face extraction
-			void extractFacesRecursive(FaceBatch& batch, int lodLevel) const;
+			/**
+			 * Bury algorithm: Extract only exposed faces
+			 * 
+			 * For each voxel, check 6 neighbors:
+			 * - If neighbor exists: Face is buried (skip)
+			 * - If no neighbor: Face is exposed (add to batch)
+			 * 
+			 * Uses spatial hash for O(1) neighbor lookups
+			 */
+			void buryAndExtractFaces(const std::vector<Voxel>& voxels, FaceBatch& batch) const;
 
-			// "Bury algorithm" - check if voxel face is exposed
-			bool isFaceExposed(const Voxel& voxel, FaceAxis axis) const;
+			/**
+			 * Calculate 2D slice coordinates for a face
+			 *
+			 * PURPOSE: Map 3D voxel position to 2D coordinates within an axis-aligned slice
+			 *
+			 * ALGORITHM:
+			 * - band = position along face normal axis
+			 * - posX, posY = position within slice plane
+			 */
+			void calculateSliceCoordinates(const glm::ivec3& gridPos,
+										   int axis,
+										   uint8_t& band,
+										   uint8_t& posX,
+										   uint8_t& posY) const;
 
-			// Thread-safe cache access
-			std::vector<Voxel>* getOrCreateCache();
+			/**
+			 * Build spatial hash for fast neighbor queries
+			 * Key: grid position, Value: voxel exists
+			 */
+			std::unordered_map<glm::ivec3, bool> buildSpatialHash(const std::vector<Voxel>& voxels) const;
 		};
 
-		// Fast Voxel Storage System
+		//=============================================================================
+		// FAST VOXEL STORAGE - OCTREE ROOT + MANAGEMENT
+		//=============================================================================
+
+		/**
+		 * Top-level voxel storage system
+		 * 
+		 * Responsibilities:
+		 * - Manage octree root node
+		 * - Coordinate memory allocation
+		 * - Provide high-level voxel operations
+		 * - Extract faces for rendering
+		 * 
+		 * Does NOT handle:
+		 * - Rendering (that's FastVoxelRenderer)
+		 * - Mesh generation (that's FastMeshGenerator)
+		 * - LOD management (that's per-node decision)
+		 */
 		class FastVoxelStorage
 		{
 		public:
-			// Configuration
 			struct Config
 			{
-				float worldSize = 10000.0f;
-				bool autoSplit = true;
-				bool autoMerge = true;
-				float mergeFactor = 0.25f; // Merge if children have < 25% of CACHE_LIMIT total
-				bool generateCliffNotes = true;
-				size_t cliffNotesInterval = 100; // Generate cliff notes every N splits
-			} config;
+				float worldSize = 10000.0f;  // World bounds: [-5000, 5000]
+				bool enableStats = true;
+
+				// Memory pool configuration
+				VoxelMemoryManager::PoolConfig memoryConfig;
+			};
+
+			struct Stats
+			{
+				Atomic<uint64_t> totalVoxels{ 0 };
+				Atomic<uint32_t> totalNodes{ 0 };
+				Atomic<uint32_t> leafNodes{ 0 };
+				Atomic<uint32_t> branchNodes{ 0 };
+
+				uint32_t maxDepth = 0;
+				size_t memoryUsed = 0;
+			};
 
 		private:
-			// Root of the cache tree
+			Config config;
+			Stats stats;
+
+			// Octree root
 			std::unique_ptr<CacheNode> root;
 
-			// Memory manager
-			std::unique_ptr<VoxelMemoryManager> memoryManager;
+			// Memory management
+			std::unique_ptr<VoxelMemoryManager> memManager;
 
 			// World bounds
 			AABB worldBounds;
 
-			// Statistics
-			struct Statistics
-			{
-				Atomic<size_t> totalVoxels{ 0 };
-				Atomic<size_t> totalNodes{ 0 };
-				Atomic<size_t> leafNodes{ 0 };
-				Atomic<size_t> facesExtracted{ 0 };
-				Atomic<size_t> memoryUsed{ 0 };
-				Atomic<double> lastSplitTime{ 0 };
-				Atomic<double> lastMergeTime{ 0 };
-				Atomic<double> lastFaceExtractionTime{ 0 };
-			} mutable stats;
+			// Thread safety for modifications
+			mutable Mutex storageMutex;
 
-			// Thread pool for parallel operations
-			ThreadPool* workerPool;
-
-			// Dirty tracking for incremental updates
-			std::vector<CacheNode*> dirtyNodes;
-			Mutex dirtyMutex;
-
+			// Batch operation mode (defer stats updates)
 			bool deferStatsUpdates = false;
 
 		public:
 			FastVoxelStorage(const Config& cfg = Config());
 			~FastVoxelStorage();
 
-			// Voxel Operations
-			// Add voxel at world position
+			//=========================================================================
+			// VOXEL OPERATIONS
+			//=========================================================================
+			
+			/**
+			 * Add single voxel
+			 * Wraps addVoxels() for convenience
+			 */
 			void addVoxel(const glm::vec3& position, uint32_t color);
 
-			// Add batch of voxels (more efficient)
+			/**
+			 * Add batch of voxels efficiently
+			 * 
+			 * Batch mode:
+			 * - Call beginBatch() first
+			 * - Add voxels in groups of ~10,000
+			 * - Call endBatch() to update stats
+			 * 
+			 * This avoids repeated stats updates during world gen
+			 */
 			void addVoxels(const std::vector<std::pair<glm::vec3, uint32_t>>& voxels);
 
-			// Remove voxel at position
+			/**
+			 * Remove voxel at position
+			 */
 			bool removeVoxel(const glm::vec3& position);
 
-			// Query voxel at position
-			const Voxel* getVoxel(const glm::vec3& position) const;
-
-			// Modify voxel color
-			bool setVoxelColor(const glm::vec3& position, uint32_t color);
-
-			// Region Operations
-			// Fill region with voxels
-			void fillRegion(const AABB& region, uint32_t color);
-
-			// Clear region
-			void clearRegion(const AABB& region);
-
-			// Get all voxels in region
-			std::vector<Voxel> queryRegion(const AABB& region) const;
-
-			// Face Extraction
-			// Extract all visible faces for rendering
-			FaceBatch extractAllFaces() const;
-
-			// Extract faces visible with frustum (thread-safe)
-			FaceBatch extractVisibleFaces(const Frustum& frustum) const;
-
-			// Extract faces in expanded area (for predictive loading)
-			FaceBatch extractVisibleFaces(const Frustum& frustum, const glm::vec3& center, float radius) const;
-
-			// Extract faces with LOD based on camera
-			FaceBatch extractFacesLOD(const glm::vec3& cameraPos, const Frustum& frustum) const;
-
-			// Extract faces within a bounding box (thread-safe)
-			FaceBatch extractFacesInBounds(const AABB& bounds) const;
-
-			// Optimization
-			// Optimize tree structure (split/merge as needed)
-			void optimizeTree();
-
-			// Force regeneration of all cliff notes
-			void regenerateAllCliffNotes();
-
-			// Get all leaf nodes in tree
-			void collectLeafNodes(std::vector<const CacheNode*>& leafNodes) const;
-
-			// Defragment memory pools
-			void defragmentMemory();
-
-			// Ray Casting
-			// Cast ray through voxel world
-			bool raycast(const Ray& ray, float maxDistance,
-						 glm::vec3& hitPos, glm::vec3& hitNormal, uint32_t& hitColor) const;
-
-			// Get all voxels along ray
-			std::vector<Voxel> rayMarch(const Ray& ray, float maxDistance, float stepSize = 1.0f) const;
-
-			// Serialization
-			bool saveToFile(const std::string& filename) const;
-			bool loadFromFile(const std::string& filename);
-
-			// Statistics
-			struct StorageStats
-			{
-				size_t totalVoxels = 0;
-				size_t totalNodes = 0;
-				size_t leafNodes = 0;
-				size_t memoryUsed = 0;
-				size_t cacheUtilization = 0;    // Average % of CACHE_LIMIT used
-				float averageNodeDepth = 0.0f;
-				float compressionRatio = 0.0f;  // With cliff notes
-			};
-
-			StorageStats getStats() const;
-			void logStats() const;
-
-			// Configuration
-			const Config& getConfig() const { return config; }
-			void updateConfig(const Config& newConfig);
-
-			// Memory Management
-			VoxelMemoryManager* getMemoryManager() { return memoryManager.get(); }
-			const VoxelMemoryManager* getMemoryManager() const { return memoryManager.get(); }
-
-			// Deferred stat updates
-			void beginBatchOperation() { deferStatsUpdates = true; }
-			void endBatchOperation()
-			{
-				deferStatsUpdates = false;
-				updateTreeStats();
-			}
-
-			// Clear all voxels
+			/**
+			 * Clear all voxels (reset octree)
+			 */
 			void clear();
 
-			// Debug Helpers
-			// Visualize tree structure
-			void debugPrintTree() const;
-			
-			// Get tree depth
-			int getTreeDepth() const;
+			//=========================================================================
+			// FACE EXTRACTION (Primary Render Path)
+			//=========================================================================
 
-			// Validate tree integrity
-			bool validateTree() const;
+			/**
+			 * Extract visible faces for rendering
+			 * 
+			 * PRIMARY RENDER PATH - Called every frame
+			 * 
+			 * Integration with renderer:
+			 * 1. RenderPipeline calls this with camera frustum
+			 * 2. Returns sorted FaceBatch ready for greedy meshing
+			 * 3. FastMeshGenerator converts faces -> mesh
+			 * 4. FastVoxelRenderer uploads mesh -> GPU
+			 * 
+			 * Performance:
+			 * - Frustum culling reduces nodes visited
+			 * - Screen-space LOD uses cliff notes for distant nodes
+			 * - Spatial hash makes bury algorithm O(n)
+			 * - Typical: few million faces -> ~1ms sort -> ~1-2ms greedy mesh
+			 * 
+			 * @param frustum View frustum for culling
+			 * @param cameraPos Camera position for LOD
+			 * @param screenWidth Screen width for projection calculation
+			 * @param screenHeight Screen height for projection calculation
+			 * @param viewProj View-projection matrix for screen projection
+			 * @return Sorted FaceBatch ready for greedy meshing
+			 */
+			FaceBatch extractVisibleFaces(const Frustum& frustum,
+										  const glm::vec3& cameraPos,
+										  int screenWidth,
+										  int screenHeight,
+										  const glm::mat4& viewProj) const;
 
-			// Verify tree state
-			void verifyTreeState() const;
+			/**
+			 * Extract faces in specific bounds (for predictive loading)
+			 * 
+			 * Used by: RenderPipeline for async mesh generation
+			 * Loads geometry around predicted camera positions
+			 */
+			FaceBatch extractFacesInBounds(const AABB& bounds,
+										   const glm::vec3& cameraPos,
+										   int screenWidth,
+										   int screenHeight,
+										   const glm::mat4& viewProj) const;
+
+			//=========================================================================
+			// BATCH OPERATIONS (World Generation)
+			//=========================================================================
+
+			/**
+			 * Begin batch mode - defer stats updates
+			 * Use during world generation for performance
+			 */
+			void beginBatch();
+
+			/**
+			 * End batch mode - update all stats
+			 */
+			void endBatch();
+
+			//=========================================================================
+			// QUERIES
+			//=========================================================================
+
+			const Stats& getStats() const { return stats; }
+			const Config& getConfig() const { return config; }
+			VoxelMemoryManager* getMemoryManager() { return memManager.get(); }
+			const AABB& getWorldBounds() const { return worldBounds; }
+
+			/**
+			 * Get voxels in region (for editing/inspection)
+			 */
+			std::vector<Voxel> getVoxelsInRegion(const AABB& region) const;
+
+			/**
+			 * Raycast through voxel world
+			 * Returns true if hit, fills hitPos, hitNormal, hitColor
+			 */
+			bool raycast(const Ray& ray,
+						 float maxDistance,
+						 glm::vec3& hitPos,
+						 glm::vec3& hitNormal,
+						 uint32_t& hitColor) const;
 
 		private:
-			// Recursive helpers
-			CacheNode* findNodeForPosition(const glm::vec3& position);
-			const CacheNode* findNodeForPosition(const glm::vec3& position) const;
-
-			// Parallel face extraction
-			void extractFacesParallel(CacheNode* node, FaceBatch& batch, int lodLevel) const;
-
-			// Mark node as dirty for incremental updates
-			void markDirty(CacheNode* node);
+			/**
+			 * Update tree statistics recursively
+			 * Called after batch operations
+			 */
 			void updateTreeStats();
 
-			// Node counting
-			size_t countAllNodes() const;
-			size_t countLeafNodes() const;
-
-			// Process dirty nodes
-			void processDirtyNodes();
-
-			// Tree traversal helpers
-			void traverseDepthFirst(const std::function<void(CacheNode*)>& visitor);
-			void traverseBreadthFirst(const std::function<void(CacheNode*)>& visitor);
-
-			// Optimize individual node
-			void optimizeNode(CacheNode* node);
+			/**
+			 * Recursive stats traversal
+			 */
+			void updateNodeStats(CacheNode* node, uint32_t depth);
 		};
-
-		// Utility Functions
-		// Convert world position to band coordinates for face packing
-		inline uint8_t worldToBand(float worldCoord, float bandSize = 1.0f)
-		{
-			return static_cast<uint8_t>(std::clamp(worldCoord / bandSize, 0.0f, 255.0f));
-		}
-
-		// Convert band back to world coordinate
-		inline float bandToWorld(uint8_t band, float bandSize = 1.0f)
-		{
-			return band * bandSize;
-		}
 
 	} // namespace FastVoxel
 

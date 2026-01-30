@@ -31,50 +31,42 @@ int main(int argc, char** argv)
         Core::VoxelApplication::VoxelAppConfig voxelConfig;
 
         // Camera configuration
-        voxelConfig.cameraConfig.renderDistance = 8;
-        voxelConfig.cameraConfig.minZoom = 0.2f;
-        voxelConfig.cameraConfig.maxZoom = 30.0f;
-        voxelConfig.cameraConfig.zoomSpeed = 0.15f;
-        voxelConfig.cameraConfig.minWorldY = -50.0f;
-        voxelConfig.cameraConfig.maxWorldY = 200.0f;
         voxelConfig.cameraConfig.nearPlane = -1000.0f;
         voxelConfig.cameraConfig.farPlane = 1000.0f;
+        voxelConfig.cameraConfig.minZoom = 0.1f;
+        voxelConfig.cameraConfig.maxZoom = 30.0f;
+        voxelConfig.cameraConfig.zoomSpeed = 0.1f;
+        voxelConfig.cameraConfig.minWorldY = -50.0f;
+        voxelConfig.cameraConfig.maxWorldY = 200.0f;
+        voxelConfig.cameraConfig.screenWidth = appConfig.windowConfig.width;
+        voxelConfig.cameraConfig.screenHeight = appConfig.windowConfig.height;
 
         // Voxel storage configuration
-        voxelConfig.storageConfig.worldSize = 1000.0f;
-        voxelConfig.storageConfig.autoSplit = true;
-        voxelConfig.storageConfig.autoMerge = true;
-        voxelConfig.storageConfig.mergeFactor = 0.25f;
-        voxelConfig.storageConfig.generateCliffNotes = true;
-        voxelConfig.storageConfig.cliffNotesInterval = 100;
+        voxelConfig.storageConfig.worldSize = 10000.0f;
+        voxelConfig.storageConfig.enableStats = true;
+        voxelConfig.storageConfig.memoryConfig.cachePoolInitialSize = 100;
+        voxelConfig.storageConfig.memoryConfig.cachePoolBlockSize = 50;
+        voxelConfig.storageConfig.memoryConfig.cachePoolMaxBlocks = 1000;
+        voxelConfig.storageConfig.memoryConfig.facePoolInitialSize = 100;
+        voxelConfig.storageConfig.memoryConfig.facePoolBlockSize = 50;
+        voxelConfig.storageConfig.memoryConfig.facePoolMaxBlocks = 1000;
 
         // Mesh generator configuration
         voxelConfig.generatorConfig.enableGreedyMeshing = true;
-        voxelConfig.generatorConfig.enableAmbientOcclusion = false; // Disable for performance
-        voxelConfig.generatorConfig.generateNormals = true;
-        voxelConfig.generatorConfig.generateUVs = true;
-        voxelConfig.generatorConfig.maxVerticesPerMesh = 65536;
-        voxelConfig.generatorConfig.maxQuadSize = 256;
-        voxelConfig.generatorConfig.mergeAcrossColors = false;
+        voxelConfig.generatorConfig.enableVerticalMerge = true;
+        voxelConfig.generatorConfig.maxVerticesPerMesh = 100000;
+        voxelConfig.generatorConfig.enableProfiling = false;
 
         // Renderer settings
-        voxelConfig.rendererSettings.enableShadows = false;
-        voxelConfig.rendererSettings.enableSSAO = false;
-        voxelConfig.rendererSettings.enableFog = true;
-        voxelConfig.rendererSettings.fogStart = 200.0f;
-        voxelConfig.rendererSettings.fogEnd = 800.0f;
-        voxelConfig.rendererSettings.fogColor = 0xFFCCDDFF;
-        voxelConfig.rendererSettings.clearColor = 0x87CEEBFF; // Sky blue
         voxelConfig.rendererSettings.enableFrustumCulling = true;
-        voxelConfig.rendererSettings.enableOcclusionCulling = true; // Can enable for better performance
-        voxelConfig.rendererSettings.enableLOD = true;
-        voxelConfig.rendererSettings.maxDrawCalls = 2000;
-        voxelConfig.rendererSettings.enableAntialiasing = true;
-        voxelConfig.rendererSettings.msaaSamples = 4;
-        voxelConfig.rendererSettings.enableVSync = true;
-        voxelConfig.rendererSettings.showWireframe = false;
-        voxelConfig.rendererSettings.showBounds = false;
-        voxelConfig.rendererSettings.showLODColors = false;
+        voxelConfig.rendererSettings.enableBackfaceCulling = true;
+        voxelConfig.rendererSettings.enableDepthTest = true;
+        voxelConfig.rendererSettings.enableWireframe = false;
+        voxelConfig.rendererSettings.maxCachedMeshes = 1000;
+        voxelConfig.rendererSettings.cacheEvictionBatchSize = 100;
+        voxelConfig.rendererSettings.enableDebugDraw = true;
+        voxelConfig.rendererSettings.debugGridColor = 0x40FFFFFF;
+        voxelConfig.rendererSettings.debugFrustumColor = 0xFF00FFFF;
 
         // Render pipeline configuration
         voxelConfig.pipelineConfig.asyncMeshGeneration = false;
@@ -97,11 +89,6 @@ int main(int argc, char** argv)
         voxelConfig.cameraRotationSpeed = 45.0f;
         voxelConfig.mousePanSensitivity = 0.5f;
         voxelConfig.scrollZoomSensitivity = 0.15f;
-
-        // Voxel editing
-        voxelConfig.enableVoxelEditing = false;
-        voxelConfig.paintColor = 0xFFFF6B6B; // Nice red color
-        voxelConfig.brushSize = 3.0f;
 
         // Debug settings
         voxelConfig.showDebugOverlay = true;

@@ -7,169 +7,65 @@
 #include <array>
 #include <vector>
 
+/**
+ * EngineMath.h
+ * 
+ * Core mathematical primitives for the voxel engine.
+ * Provides spatial types (AABB, Frustum, Plane) used throughout the system.
+ * 
+ * IMPORTANT: This system does NOT use chunks. All spatial subdivision is handled
+ * by the octree CacheNode system with 1M voxel limits per node.
+ */
+
 namespace VoxelEngine
 {
 
 	namespace Core
 	{
 
-		// Spatial Types
+		//=============================================================================
+		// SPATIAL TYPES
+		//=============================================================================
 
-		// Constants for chunk operations
-		constexpr int32_t CHUNK_SIZE_SHIFT = 5;  // log2(32)
-		constexpr int32_t CHUNK_SIZE = 1 << CHUNK_SIZE_SHIFT;  // 32
-		constexpr int32_t CHUNK_MASK = CHUNK_SIZE - 1;  // 31
-
-		// Global voxel position in world
-		struct VoxelPos
+		/**
+		 * Pure voxel data: position + color
+		 * 16 bytes per voxel (12 + 4)
+		 * 
+		 * At 1M voxels per node: ~16 MB per leaf cache
+		 */
+		struct Voxel
 		{
-			glm::ivec3 pos;
+			glm::vec3 position;  // World position (12 bytes)
+			uint32_t color;      // ARGB color (4 bytes)
 
-			VoxelPos() = default;
-			VoxelPos(int32_t x, int32_t y, int32_t z) : pos(x, y, z) {}
-			VoxelPos(glm::ivec3 pos) : pos(pos) {}
-			VoxelPos(int32_t v) : pos(v) {}
+			Voxel() : position(0.0f), color(0xFFFFFFFF) {}
+			Voxel(const glm::vec3& pos, uint32_t col) : position(pos), color(col) {}
 
-			VoxelPos(const VoxelPos& other) = default;
-			VoxelPos& operator=(const VoxelPos& other)
+			/**
+			 * Sorting for cache locality during face extraction
+			 * Z-X-Y ordering optimizes linear memory access
+			 */
+			bool operator<(const Voxel& other) const
 			{
-				if (this != &other)
-				{
-					pos = other.pos;
-				}
-				return *this;
-			}
-			VoxelPos(VoxelPos&& other) noexcept = default;
-			VoxelPos& operator=(VoxelPos&& other) noexcept = default;
-
-			// Convert to chunk coordinate
-			struct ChunkPos toChunk() const;
-
-			// Convert to local position within chunk
-			struct LocalPos toLocal() const;
-
-			// Manhattan distance (useful for diamond-shaped isometric loading)
-			int32_t manhattanDistance(const VoxelPos& other) const
-			{
-				return std::abs(pos.x - other.pos.x) +
-					   std::abs(pos.y - other.pos.y) +
-					   std::abs(pos.z - other.pos.z);
-			}
-
-			VoxelPos operator+(const VoxelPos& other) const { return VoxelPos(this->pos + other.pos); }
-			VoxelPos operator-(const VoxelPos& other) const { return VoxelPos(this->pos - other.pos); }
-			bool operator==(const VoxelPos& other) const { return this->pos == other.pos; }
-		};
-
-		// Chunk coordinate in world
-		struct ChunkPos
-		{
-			glm::ivec3 pos;
-
-			ChunkPos() = default;
-			ChunkPos(int32_t x, int32_t y, int32_t z) : pos(x, y, z) {}
-			ChunkPos(glm::ivec3 pos) : pos(pos) {}
-			ChunkPos(int32_t v) : pos(v) {}
-
-			ChunkPos(const ChunkPos& other) = default;
-			ChunkPos& operator=(const ChunkPos& other)
-			{
-				if (this != &other)
-				{
-					pos = other.pos;
-				}
-				return *this;
-			}
-			ChunkPos(ChunkPos&& other) noexcept = default;
-			ChunkPos& operator=(ChunkPos&& other) noexcept = default;
-
-			// Convert to world pos of chunk origin
-			VoxelPos toWorld() const
-			{
-				return { pos.x << CHUNK_SIZE_SHIFT,
-						 pos.y << CHUNK_SIZE_SHIFT,
-						 pos.z << CHUNK_SIZE_SHIFT };
-			}
-
-			// Manhattan distance for isometric diamond loading pattern
-			int32_t manhattanDistance(const ChunkPos& other) const
-			{
-				return std::abs(pos.x - other.pos.x) +
-					   std::abs(pos.y - other.pos.y) +
-					   std::abs(pos.z - other.pos.z);
-			}
-
-			bool operator==(const ChunkPos& other) const { return this->pos == other.pos; }
-		};
-
-		// Local position within a chunk
-		struct LocalPos
-		{
-			glm::ivec3 pos;
-
-			LocalPos() = default;
-			LocalPos(uint8_t x, uint8_t y, uint8_t z) : pos(x, y, z) {}
-			LocalPos(glm::ivec3 pos) : pos(pos) {}
-			LocalPos(uint8_t v) : pos(v) {}
-
-			LocalPos(const LocalPos& other) = default;
-			LocalPos& operator=(const LocalPos& other)
-			{
-				if (this != &other)
-				{
-					pos = other.pos;
-				}
-				return *this;
-			}
-			LocalPos(LocalPos&& other) noexcept = default;
-			LocalPos& operator=(LocalPos&& other) noexcept = default;
-
-			// Convert to array index for flat storage
-			size_t toIndex() const
-			{
-				return pos.x + (pos.z * CHUNK_SIZE) + (pos.y * CHUNK_SIZE * CHUNK_SIZE);
-			}
-
-			// Create from flat array index
-			static LocalPos fromIndex(size_t index)
-			{
-				return {
-					static_cast<uint8_t>(index % CHUNK_SIZE),
-					static_cast<uint8_t>((index / (CHUNK_SIZE * CHUNK_SIZE)) % CHUNK_SIZE),
-					static_cast<uint8_t>((index / CHUNK_SIZE) % CHUNK_SIZE)
-				};
-			}
-
-			// Check if on chunk boundary
-			bool isOnBoundary() const
-			{
-				return pos.x == 0 || pos.x == CHUNK_SIZE - 1 ||
-					pos.y == 0 || pos.y == CHUNK_SIZE - 1 ||
-					pos.z == 0 || pos.z == CHUNK_SIZE - 1;
+				if (position.z != other.position.z) return position.z < other.position.z;
+				if (position.x != other.position.x) return position.x < other.position.x;
+				return position.y < other.position.y;
 			}
 		};
 
-		// Inline implementations
-		inline ChunkPos VoxelPos::toChunk() const
-		{
-			return {
-				pos.x >> CHUNK_SIZE_SHIFT,
-				pos.y >> CHUNK_SIZE_SHIFT,
-				pos.z >> CHUNK_SIZE_SHIFT
-			};
-		}
+		//=============================================================================
+		// AXIS-ALIGNED BOUNDING BOX
+		//=============================================================================
 
-		inline LocalPos VoxelPos::toLocal() const
-		{
-			return {
-				static_cast<uint8_t>(pos.x & CHUNK_MASK),
-				static_cast<uint8_t>(pos.y & CHUNK_MASK),
-				static_cast<uint8_t>(pos.z & CHUNK_MASK)
-			};
-		}
-
-		// Utility Types
-
+		/**
+		 * Axis-Aligned Bounding Box
+		 * 
+		 * Used by:
+		 * - CacheNode to define spatial bounds of octree nodes
+		 * - Frustum culling to test visibility
+		 * - Camera screen projection calculations
+		 * - Face extraction to query voxel regions
+		 */
 		struct AABB
 		{
 			glm::vec3 min, max;
@@ -177,6 +73,10 @@ namespace VoxelEngine
 			AABB() = default;
 			AABB(const glm::vec3& min, const glm::vec3& max) : min(min), max(max) {}
 
+			/**
+			 * Test if a point lies within this AABB
+			 * Used during voxel queries and spatial lookups
+			 */
 			bool contains(const glm::vec3& point) const
 			{
 				return point.x >= min.x && point.x <= max.x &&
@@ -184,6 +84,10 @@ namespace VoxelEngine
 					point.z >= min.z && point.z <= max.z;
 			}
 
+			/**
+			 * Test if this AABB intersects another AABB
+			 * Used during octree traversal and collision detection
+			 */
 			bool intersects(const AABB& other) const
 			{
 				return min.x <= other.max.x && max.x >= other.min.x &&
@@ -191,220 +95,268 @@ namespace VoxelEngine
 					min.z <= other.max.z && max.z >= other.min.z;
 			}
 
+			/**
+			 * Get the 8 corner points of this AABB
+			 * Used for screen projection calculations and frustum testing
+			 */
 			std::vector<glm::vec3> getCorners() const
 			{
-				std::vector<glm::vec3> corners;
+				return {
+					glm::vec3(min.x, min.y, min.z),
+					glm::vec3(max.x, min.y, min.z),
+					glm::vec3(max.x, max.y, min.z),
+					glm::vec3(min.x, max.y, min.z),
+					glm::vec3(min.x, min.y, max.z),
+					glm::vec3(max.x, min.y, max.z),
+					glm::vec3(max.x, max.y, max.z),
+					glm::vec3(min.x, max.y, max.z)
+				};
+			}
 
-				// The corners are combinations of the min and max coordinates for each axis.
-				// For a 3D box, there are 8 corners (2 * 2 * 2).
-				corners.push_back(glm::vec3(min.x, min.y, min.z)); // 0: min x, min y, min z
-				corners.push_back(glm::vec3(max.x, min.y, min.z)); // 1: max x, min y, min z
-				corners.push_back(glm::vec3(max.x, max.y, min.z)); // 2: max x, max y, min z
-				corners.push_back(glm::vec3(min.x, max.y, min.z)); // 3: min x, max y, min z
-				corners.push_back(glm::vec3(min.x, min.y, max.z)); // 4: min x, min y, max z
-				corners.push_back(glm::vec3(max.x, min.y, max.z)); // 5: max x, min y, max z
-				corners.push_back(glm::vec3(max.x, max.y, max.z)); // 6: max x, max y, max z
-				corners.push_back(glm::vec3(min.x, max.y, max.z)); // 7: min x, max y, max z
+			/**
+			 * Get center point of AABB
+			 */
+			glm::vec3 getCenter() const
+			{
+				return (min + max) * 0.5f;
+			}
 
-				return corners;
+			/**
+			 * Get size (extent) of AABB
+			 */
+			glm::vec3 getSize() const
+			{
+				return max - min;
+			}
+
+			/**
+			 * Get the longest edge dimension
+			 * CRITICAL: Used for screen-space split decision
+			 * "Split if longest edge projected on screen > region resolution"
+			 */
+			float getLongestEdge() const
+			{
+				glm::vec3 size = getSize();
+				return glm::max(size.x, glm::max(size.y, size.z));
 			}
 		};
 
-		struct Ray
-		{
-			glm::vec3 origin;
-			glm::vec3 direction;
+		//=============================================================================
+		// PLANE
+		//=============================================================================
 
-			Ray() = default;
-			Ray(const glm::vec3& origin, const glm::vec3& direction) : origin(origin), direction(direction) {}
-
-			glm::vec3 pointAt(float t) const { return origin + direction * t; }
-		};
-
+		/**
+		 * 3D Plane represented as ax + by + cz + d = 0
+		 * Used exclusively for frustum culling calculations
+		 */
 		struct Plane
 		{
-			glm::vec3 normal;
-			float distance;
+			glm::vec3 normal;  // (a, b, c)
+			float distance;    // d
 
-			Plane() = default;
-			Plane(const glm::vec3& normal, float distance) : normal(normal), distance(distance) {}
+			Plane() : normal(0.0f, 1.0f, 0.0f), distance(0.0f) {}
+			Plane(const glm::vec3& n, float d) : normal(glm::normalize(n)), distance(d) {}
+			Plane(const glm::vec3& point, const glm::vec3& n)
+				: normal(glm::normalize(n))
+				, distance(-glm::dot(normal, point)) {}
 
+			/**
+			 * Calculate signed distance from plane to point
+			 * Positive = in front, Negative = behind
+			 */
 			float distanceToPoint(const glm::vec3& point) const { return glm::dot(point, normal) + distance; }
 
+			/**
+			 * Normalize the plane equation
+			 */
+			void normalize()
+			{
+				float mag = glm::length(normal);
+				normal /= mag;
+				distance /= mag;
+			}
+
+			/**
+			 * Find intersection point of 3 planes
+			 * Used for frustum corner calculation
+			 */
 			static glm::vec3 intersectPlanes(const Plane& p1, const Plane& p2, const Plane& p3)
 			{
-				// Plane equation: Ax + By + Cz + D = 0
-				// Compute determinant
 				glm::mat3 m(p1.normal, p2.normal, p3.normal);
-				float det = glm::determinant(m);
-
-				if (fabs(det) < 1e-6f)
-				{
-					// Planes don't intersect at a single point
-					return glm::vec3(0.0f);
-				}
-
-				// Solve for intersection point
-				glm::vec3 point = (
-					glm::cross(p2.normal, p3.normal) * (-p1.distance) +
-					glm::cross(p3.normal, p1.normal) * (-p2.distance) +
-					glm::cross(p1.normal, p2.normal) * (-p3.distance)
-					) / det;
-
-				return point;
+				glm::vec3 d(-p1.distance, -p2.distance, -p3.distance);
+				return glm::inverse(m) * d;
 			}
 		};
 
+		//=============================================================================
+		// FRUSTUM
+		//=============================================================================
+
+		/**
+		 * View Frustum for culling
+		 *
+		 * Pipeline Integration:
+		 * 1. Camera generates frustum from view-projection matrix
+		 * 2. FastVoxelStorage uses frustum to cull octree nodes during face extraction
+		 * 3. Renderer uses frustum for additional mesh culling
+		 *
+		 * Planes ordered as: [0]=left, [1]=right, [2]=bottom, [3]=top, [4]=near, [5]=far
+		 */
 		struct Frustum
 		{
-			Plane planes[6]; // left, right, bottom, top, near, far
+			std::array<Plane, 6> planes;
 
 			enum FrustumIntersection
 			{
-				OUTSIDE,
-				INTERSECT,
-				INSIDE
+				OUTSIDE = 0,   // Completely outside frustum (cull)
+				INTERSECT = 1, // Partially inside (descend octree)
+				INSIDE = 2     // Completely inside (extract all)
 			};
 
+			/**
+			 * Extract frustum planes from view-projection matrix
+			 * Called by Camera after matrix updates
+			 */
 			void setFromMatrix(const glm::mat4& viewProj)
 			{
-				// Set frustum planes from view-projection matrix
-				// Planes are in the form: Ax + By + Cz + D = 0
-
 				// Left plane
-				planes[0].normal.x = viewProj[0][3] + viewProj[0][0];
-				planes[0].normal.y = viewProj[1][3] + viewProj[1][0];
-				planes[0].normal.z = viewProj[2][3] + viewProj[2][0];
-				planes[0].distance = viewProj[3][3] + viewProj[3][0];
+				planes[0] = Plane(
+					glm::vec3(viewProj[0][3] + viewProj[0][0],
+							  viewProj[1][3] + viewProj[1][0],
+							  viewProj[2][3] + viewProj[2][0]),
+					viewProj[3][3] + viewProj[3][0]
+				);
 
 				// Right plane
-				planes[1].normal.x = viewProj[0][3] - viewProj[0][0];
-				planes[1].normal.y = viewProj[1][3] - viewProj[1][0];
-				planes[1].normal.z = viewProj[2][3] - viewProj[2][0];
-				planes[1].distance = viewProj[3][3] - viewProj[3][0];
+				planes[1] = Plane(
+					glm::vec3(viewProj[0][3] - viewProj[0][0],
+							  viewProj[1][3] - viewProj[1][0],
+							  viewProj[2][3] - viewProj[2][0]),
+					viewProj[3][3] - viewProj[3][0]
+				);
 
 				// Bottom plane
-				planes[2].normal.x = viewProj[0][3] + viewProj[0][1];
-				planes[2].normal.y = viewProj[1][3] + viewProj[1][1];
-				planes[2].normal.z = viewProj[2][3] + viewProj[2][1];
-				planes[2].distance = viewProj[3][3] + viewProj[3][1];
+				planes[2] = Plane(
+					glm::vec3(viewProj[0][3] + viewProj[0][1],
+							  viewProj[1][3] + viewProj[1][1],
+							  viewProj[2][3] + viewProj[2][1]),
+					viewProj[3][3] + viewProj[3][1]
+				);
 
 				// Top plane
-				planes[3].normal.x = viewProj[0][3] - viewProj[0][1];
-				planes[3].normal.y = viewProj[1][3] - viewProj[1][1];
-				planes[3].normal.z = viewProj[2][3] - viewProj[2][1];
-				planes[3].distance = viewProj[3][3] - viewProj[3][1];
+				planes[3] = Plane(
+					glm::vec3(viewProj[0][3] - viewProj[0][1],
+							  viewProj[1][3] - viewProj[1][1],
+							  viewProj[2][3] - viewProj[2][1]),
+					viewProj[3][3] - viewProj[3][1]
+				);
 
 				// Near plane
-				planes[4].normal.x = viewProj[0][3] + viewProj[0][2];
-				planes[4].normal.y = viewProj[1][3] + viewProj[1][2];
-				planes[4].normal.z = viewProj[2][3] + viewProj[2][2];
-				planes[4].distance = viewProj[3][3] + viewProj[3][2];
+				planes[4] = Plane(
+					glm::vec3(viewProj[0][3] + viewProj[0][2],
+							  viewProj[1][3] + viewProj[1][2],
+							  viewProj[2][3] + viewProj[2][2]),
+					viewProj[3][3] + viewProj[3][2]
+				);
 
 				// Far plane
-				planes[5].normal.x = viewProj[0][3] - viewProj[0][2];
-				planes[5].normal.y = viewProj[1][3] - viewProj[1][2];
-				planes[5].normal.z = viewProj[2][3] - viewProj[2][2];
-				planes[5].distance = viewProj[3][3] - viewProj[3][2];
+				planes[5] = Plane(
+					glm::vec3(viewProj[0][3] - viewProj[0][2],
+							  viewProj[1][3] - viewProj[1][2],
+							  viewProj[2][3] - viewProj[2][2]),
+					viewProj[3][3] - viewProj[3][2]
+				);
 
-				// Normalize planes
+				// Normalize all planes
 				for (auto& plane : planes)
 				{
-					glm::length_t length = plane.normal.length();
-					if (length > 0.0f)
-					{
-						plane.normal /= length;
-						plane.distance /= length;
-					}
+					plane.normalize();
 				}
 			}
 
-			FrustumIntersection containsPoint(const glm::vec3& point) const
+			/**
+			 * Test if point is inside frustum
+			 * Used for quick point rejection
+			 */
+			bool containsPoint(const glm::vec3& point) const
+			{
+				for (const auto& plane : planes)
+				{
+					if (plane.distanceToPoint(point) < 0)
+						return false;
+				}
+				return true;
+			}
+
+			/**
+			 * Test if AABB intersects or is inside frustum
+			 *
+			 * CRITICAL: Used during octree traversal
+			 * - OUTSIDE: Skip this node and all children
+			 * - INSIDE: Extract all faces without further checks
+			 * - INTERSECT: Continue descending octree, test children
+			 */
+			FrustumIntersection containsAABB(const AABB& box) const
 			{
 				FrustumIntersection result = INSIDE;
+				glm::vec3 center = box.getCenter();
+				glm::vec3 halfExtent = (box.max - box.min) * 0.5f;
 
 				for (const auto& plane : planes)
 				{
-					float distance = plane.distanceToPoint(point);
-					if (distance == 0)
+					// Project AABB onto plane normal
+					float projectedRadius =
+						glm::abs(halfExtent.x * plane.normal.x) +
+						glm::abs(halfExtent.y * plane.normal.y) +
+						glm::abs(halfExtent.z * plane.normal.z);
+
+					float centerDistance = plane.distanceToPoint(center);
+
+					// Completely outside this plane
+					if (centerDistance < -projectedRadius)
+					{
+						return OUTSIDE;
+					}
+
+					// Partially outside this plane
+					if (centerDistance < projectedRadius)
 					{
 						result = INTERSECT;
 					}
-					else if (distance < 0)
-					{
-						result = OUTSIDE;
-					}
-				}
-				return result;
-			}
-
-			FrustumIntersection containsAABB(const AABB& box) const
-			{
-				glm::vec3 center = (box.min + box.max) * 0.5f;
-				glm::vec3 halfExtents = (box.max - box.min) * 0.5f;
-
-				FrustumIntersection result;
-				bool allPlanesInside = true;
-
-				for (const auto& plane : planes)
-				{
-					// Calculate the projected half-extent onto the plane normal
-					float halfExtentProjected =
-						halfExtents.x * fabsf(plane.normal.x) +
-						halfExtents.y * fabsf(plane.normal.y) +
-						halfExtents.z * fabsf(plane.normal.z);
-
-					// Calculate the signed distance from the AABB's center to the plane
-					float centerDistance = glm::dot(plane.normal, center) + plane.distance;
-
-					// Check for a complete cull
-					if (centerDistance + halfExtentProjected < 0)
-					{
-						result = OUTSIDE;
-						break;
-					}
-
-					// Check if not completely inside.
-					// If even one plane does not fully contain the AABB, it must be intersecting.
-					if (centerDistance - halfExtentProjected < 0)
-					{
-						allPlanesInside = false;
-					}
-				}
-
-				if (allPlanesInside)
-				{
-					result = INSIDE;
-				}
-				else
-				{
-					result = INTERSECT;
 				}
 
 				return result;
 			}
 
-			FrustumIntersection containsSphere(const glm::vec3& point, float radius) const
+			/**
+			 * Test if sphere intersects frustum
+			 * Alternative culling method for specific use cases
+			 */
+			FrustumIntersection containsSphere(const glm::vec3& center, float radius) const
 			{
 				FrustumIntersection result = INSIDE;
 
 				for (const auto& plane : planes)
 				{
-					float distance = plane.distanceToPoint(point);
+					float distance = plane.distanceToPoint(center);
 
 					if (distance < -radius)
 					{
-						result = OUTSIDE;
-						break;
+						return OUTSIDE;
 					}
 					else if (distance < radius)
 					{
 						result = INTERSECT;
 					}
 				}
+
 				return result;
 			}
 
+			/**
+			 * Get the 8 corner points of the frustum
+			 * Used for debugging visualization
+			 */
 			void getCorners(glm::vec3* corners) const
 			{
 				// Near plane corners
@@ -421,28 +373,51 @@ namespace VoxelEngine
 			}
 		};
 
+		//=============================================================================
+		// RAY
+		//=============================================================================
+
+		/**
+		 * Ray for raycasting operations
+		 * Used for mouse picking and voxel editing (if enabled)
+		 */
+		struct Ray
+		{
+			glm::vec3 origin;
+			glm::vec3 direction; // Must be normalized
+
+			Ray() : origin(0.0f), direction(0.0f, 0.0f, 1.0f) {}
+			Ray(const glm::vec3& o, const glm::vec3& d)
+				: origin(o), direction(glm::normalize(d)) {}
+
+			/**
+			 * Get point along ray at distance t
+			 */
+			glm::vec3 at(float t) const
+			{
+				return origin + direction * t;
+			}
+
+			/**
+			 * Test ray-AABB intersection
+			 * Returns true if hit, sets tMin to entry distance
+			 */
+			bool intersectsAABB(const AABB& box, float& tMin, float& tMax) const
+			{
+				glm::vec3 invDir = 1.0f / direction;
+				glm::vec3 t0 = (box.min - origin) * invDir;
+				glm::vec3 t1 = (box.max - origin) * invDir;
+
+				glm::vec3 tMin3 = glm::min(t0, t1);
+				glm::vec3 tMax3 = glm::max(t0, t1);
+
+				tMin = glm::max(glm::max(tMin3.x, tMin3.y), tMin3.z);
+				tMax = glm::min(glm::min(tMax3.x, tMax3.y), tMax3.z);
+
+				return tMax >= tMin && tMax >= 0.0f;
+			}
+		};
+
 	} // namespace Core
 
 } // namespace VoxelEngine
-
-// Hash functions for use in unordered_map
-namespace std
-{
-	template<>
-	struct hash<VoxelEngine::Core::VoxelPos>
-	{
-		size_t operator()(const VoxelEngine::Core::VoxelPos& p) const
-		{
-			return ((size_t)p.pos.x * 73856093) ^ ((size_t)p.pos.y * 19349663) ^ ((size_t)p.pos.z * 83492791);
-		}
-	};
-
-	template<>
-	struct hash<VoxelEngine::Core::ChunkPos>
-	{
-		size_t operator()(const VoxelEngine::Core::ChunkPos& p) const
-		{
-			return ((size_t)p.pos.x * 73856093) ^ ((size_t)p.pos.y * 19349663) ^ ((size_t)p.pos.z * 83492791);
-		}
-	};
-}

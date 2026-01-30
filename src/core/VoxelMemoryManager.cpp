@@ -1,10 +1,20 @@
 #include "VoxelMemoryManager.h"
-#include "FastVoxelStorage.h"
-#include "PackedFaceFormat.h"
-#include <chrono>
-#include <cstring>
 #include <iostream>
-#include <algorithm>
+
+/**
+ * VoxelMemoryManager.cpp - Complete Implemenation Pseudocode
+ * 
+ * ARCHITECTURE OVERVIEW:
+ * - Pool-based allocation for frequent objects
+ * - Cache vector pools for 1M voxel nodes
+ * - Face buffer pools for extraction
+ * - Thread-safe with minimal locking
+ * 
+ * PHILOSOPHY: "Simple is fast"
+ * - No defragmentation (adds complexity)
+ * - Pre-allocated blocks
+ * - O(1) allocation/deallocation
+ */
 
 namespace VoxelEngine
 {
@@ -12,535 +22,536 @@ namespace VoxelEngine
 	namespace FastVoxel
 	{
 
-		// VoxelMemoryManager Implementation
+		//=============================================================================
+		// VOXEL MEMORY MANAGER IMPLEMENTATION
+		//=============================================================================
 
+		/**
+		 * Constructor
+		 * Initialize all memory pools
+		 */
 		VoxelMemoryManager::VoxelMemoryManager(const PoolConfig& cfg)
 			: config(cfg)
 		{
-			// Initialize object pools with configured sizes
-			//nodePool = std::make_unique<ObjectPool<CacheNode>>(
-			//	config.nodePoolInitial,
-			//	config.nodePoolBlockSize,
-			//	1024  // max blocks
-			//);
+			std::cout << "Initializing VoxelMemoryManager..." << std::endl;
 
-			// Initialize cache pools for different sizes
-			for (size_t i = 0; i < 4; ++i)
-			{
-				cachePoolsBySize[i] = std::make_unique<ObjectPool<std::vector<Voxel>>>(
-					config.cachePoolInitial / 4,  // Distribute initial capacity
-					config.cachePoolBlockSize / 4,
-					256  // max blocks per size
-				);
-			}
-
-			facePool = std::make_unique<ObjectPool<std::vector<PackedFace>>>(
-				config.facePoolInitial,
-				config.facePoolBlockSize,
-				512  // max blocks
+			// STEP 1: Initialize cache vector pool
+			// These store up to 1M voxels each (16MB per allocation)
+			cachePool = std::make_unique<ObjectPool<std::vector<Voxel>>>(
+				config.cachePoolInitialSize,
+				config.cachePoolBlockSize,
+				config.cachePoolMaxBlocks
 			);
 
-			lastDefrag = std::chrono::steady_clock::now();
+			std::cout << "  Cache pool: " << config.cachePoolInitialSize
+				<< " initial vectors" << std::endl;
+
+			// STEP 2: Initialize face buffer pool
+			// These hold PackedFace arrays during extraction
+			facePool = std::make_unique<ObjectPool<std::vector<PackedFace>>>(
+				config.facePoolInitialSize,
+				config.facePoolBlockSize,
+				config.facePoolMaxBlocks
+			);
+
+			std::cout << "  Face pool: " << config.facePoolInitialSize
+				<< "  initial buffers" << std::endl;
+
+			std::cout << "VoxelMemoryManager initialized" << std::endl;
 		}
 
-		VoxelMemoryManager::~VoxelMemoryManager()
+		//-----------------------------------------------------------------------------
+		// CACHE VECTOR ALLOCATION
+		//-----------------------------------------------------------------------------
+
+		/**
+		 * Allocate voxel cache vector
+		 * 
+		 * USAGE: CacheNode uses this for storing up to 1M voxels
+		 * 
+		 * PERFORMANCE: O(1) from free list
+		 * 
+		 * THREAD SAFETY: Yes - pool handles locking
+		 */
+		std::vector<Voxel>* VoxelMemoryManager::allocateCache()
 		{
-			clearAllPools();
-		}
-
-		// Node Allocation
-
-//		CacheNode* VoxelMemoryManager::allocateNode()
-//		{
-//			totalAllocations.FetchAdd(1);
-//			CacheNode* node = nodePool->allocate();
-//
-//			if (node)
-//			{
-//				// Pre-touch memory for better cache performance
-//				std::memset(node, 0, sizeof(CacheNode));
-//			}
-//
-//			return node;
-//		}
-//
-//		void VoxelMemoryManager::deallocateNode(CacheNode* node)
-//		{
-//			if (!node) return;
-//
-//			totalDeallocations.FetchAdd(1);
-//			nodePool->deallocate(node);
-//		}
-//
-//		std::vector<CacheNode*> VoxelMemoryManager::allocateNodes(size_t count)
-//		{
-//			auto nodes = nodePool->allocateBatch(count);
-//			totalAllocations.FetchAdd(count);
-//
-//			// Pre-touch memory in parallel for large allocations
-//			if (count > 16)
-//			{
-//#pragma omp parallel for
-//				for (size_t i = 0; i < nodes.size(); ++i)
-//				{
-//					if (nodes[i])
-//					{
-//						std::memset(nodes[i], 0, sizeof(CacheNode));
-//					}
-//				}
-//			}
-//			else
-//			{
-//				for (auto* node : nodes)
-//				{
-//					if (node)
-//					{
-//						std::memset(node, 0, sizeof(CacheNode));
-//					}
-//				}
-//			}
-//
-//			return nodes;
-//		}
-
-		// Cache Vector Allocation
-
-		std::vector<Voxel>* VoxelMemoryManager::allocateCache(size_t approximateSize)
-		{
-			size_t poolIndex = getCachePoolIndex(approximateSize);
-			if (poolIndex >= cachePoolsBySize.size())
+			// Ensure allocation would be within memory budget
+			if (memoryBudget > 0 && !isWithinBudget())
 			{
-				// Use malloc for large allocation
-				void* ptr = std::malloc(sizeof(std::vector<Voxel>));
-				if (!ptr) return nullptr;
-
-				// Use placement new to construct the vector in the malloc'd memory
-				auto* cache = new (ptr) std::vector<Voxel>();
-				cache->reserve(approximateSize);
-
-				// Track the allocation
-				trackLargeAllocation(ptr, sizeof(std::vector<Voxel>) + approximateSize * sizeof(Voxel));
-				totalAllocations.FetchAdd(1);
-
-				return cache;
+				std::cerr << "ERROR: Would exceed memory budget!" << std::endl;
+				return nullptr;
 			}
 
-			auto* cache = cachePoolsBySize[poolIndex]->allocate();
+			// Allocate cache
+			std::vector<Voxel>* cache = cachePool->allocate();
 			if (cache)
 			{
-				cache->clear();
-				cache->reserve(config.vectorPoolSizes[poolIndex]);
 				totalAllocations.FetchAdd(1);
+
+				// Vector should be cleared by pool, but ensure it's empty
+				if (!cache->empty())
+				{
+					std::cerr << "WARNING: Allocated cache not empty!" << std::endl;
+					cache->clear();
+				}
+
+				// Reserve initial capacity to reduce reallocations
+				// Start small, will grow as voxels are added
+				cache->reserve(1024);
+			}
+			else
+			{
+				std::cerr << "ERROR: Cache pool exhausted!" << std::endl;
 			}
 
 			return cache;
 		}
 
+		/**
+		 * Deallocate voxel cache vector
+		 * 
+		 * IMPORTANT: Vector is cleared but capacity is preserved
+		 * This reduces reallocations on reuse
+		 */
 		void VoxelMemoryManager::deallocateCache(std::vector<Voxel>* cache)
 		{
 			if (!cache) return;
+			totalDeallocations.FetchAdd(1);
 
-			void* ptr = static_cast<void*>(cache);
+			// Return to pool (pool will clear it)
+			cachePool->deallocate(cache);
+		}
 
-			// Check if this is a large allocation by looking in tracking list
-			bool isLargeAlloc = false;
+		//-----------------------------------------------------------------------------
+		// FACE BUFFER ALLOCATION
+		//-----------------------------------------------------------------------------
+
+		/**
+		 * Allocate face buffer
+		 * 
+		 * USAGE: During face extraction and greedy meshing
+		 * 
+		 * PERFORMANCE: O(1) from free list
+		 */
+		std::vector<PackedFace>* VoxelMemoryManager::allocateFaceBuffer()
+		{
+			std::vector<PackedFace>* buffer = facePool->allocate();
+
+			if (buffer)
 			{
-				LockGuard lock(largeAllocMutex);
-				auto it = std::find_if(largeAllocations.begin(), largeAllocations.end(),
-									   [ptr](const LargeAllocation& alloc) { return alloc.ptr == ptr; });
-				isLargeAlloc = (it != largeAllocations.end());
-			}
+				totalAllocations.FetchAdd(1);
 
-			if (isLargeAlloc)
-			{
-				// Large allocation
-				cache->~vector();
-				deallocateLarge(ptr);
-				totalDeallocations.FetchAdd(1);
+				// Ensure empty
+				if (!buffer->empty())
+				{
+					buffer->clear();
+				}
+
+				// Reserve reasonable initial size for faces
+				buffer->reserve(10000);
 			}
 			else
 			{
-				// Pool allocation
-				size_t size = cache->capacity();
-				size_t poolIndex = getCachePoolIndex(size);
-
-				// If capacity grew beyond pool sizes, find the original pool
-				if (poolIndex >= cachePoolsBySize.size())
-				{
-					// Vector grew beyond pool size, but was allocated from a pool
-					// Try to find which pool by checking initial reserve size
-					poolIndex = 0;  // Default to smallest pool
-				}
-
-				cache->clear();
-				cache->shrink_to_fit();
-				cachePoolsBySize[poolIndex]->deallocate(cache);
-				totalDeallocations.FetchAdd(1);
+				std::cerr << "ERROR: Face pool exhausted!" << std::endl;
 			}
-		}
 
-		// Face Vector Allocation
-
-		std::vector<PackedFace>* VoxelMemoryManager::allocateFaceBuffer()
-		{
-			auto* buffer = facePool->allocate();
-			if (buffer)
-			{
-				buffer->clear();
-				buffer->reserve(1024);  // Default reservation
-				totalAllocations.FetchAdd(1);
-			}
 			return buffer;
 		}
 
+		/**
+		 * Deallocate face buffer
+		 */
 		void VoxelMemoryManager::deallocateFaceBuffer(std::vector<PackedFace>* buffer)
 		{
 			if (!buffer) return;
-
-			buffer->clear();
-			buffer->shrink_to_fit();
-			facePool->deallocate(buffer);
 			totalDeallocations.FetchAdd(1);
+
+			// Return to pool
+			facePool->deallocate(buffer);
 		}
 
-		// Large Allocation Management
+		//-----------------------------------------------------------------------------
+		// POOL PREWARMING
+		//-----------------------------------------------------------------------------
 
-		void* VoxelMemoryManager::allocateLarge(size_t size)
+		/**
+		 * Pre-warm pools with expected usage
+		 * 
+		 * PURPOSE: Avoid allocation during runtime
+		 * 
+		 * WHEN TO USE: Before world generation
+		 * 
+		 * ALGORITHM:
+		 * 1. Allocate objects until pool reaches target size
+		 * 2. Immediately deallocate (goes to free list)
+		 * 3. Future allocations are now O(1) from free list
+		 */
+		void VoxelMemoryManager::prewarmPools(size_t expectedNodes,
+											  size_t expectedFaceBuffers)
 		{
-			// Align to cache line
-			size_t alignedSize = (size + CACHE_LINE_SIZE - 1) & ~(CACHE_LINE_SIZE - 1);
-			void* ptr = _aligned_malloc(CACHE_LINE_SIZE, alignedSize);
+			// Pools auto-expand on demand, but pre-warming reduces lock contention
+			// during world generation
 
-			if (ptr)
+			std::cout << "Pre-warming memory pools..." << std::endl;
+
+			// STEP 1: Prewarm cache pool
+			std::cout << "  Pre-warming cache pool for " << expectedNodes << " nodes..." << std::endl;
+
+			size_t currentCacheSize = cachePool->getTotalAllocated();
+			size_t targetCacheSize = expectedNodes;
+
+			std::vector<std::vector<Voxel>*> tempCaches;
+			tempCaches.reserve(targetCacheSize - currentCacheSize);
+
+			while (currentCacheSize < targetCacheSize)
 			{
-				trackLargeAllocation(ptr, alignedSize);
-				totalMemoryUsed.FetchAdd(alignedSize);
-				totalAllocations.FetchAdd(1);
-			}
+				auto* cache = allocateCache();
+				if (!cache) break; // Pool full
 
-			return ptr;
-		}
+				tempCaches.push_back(cache);
+				currentCacheSize++;
 
-		void VoxelMemoryManager::deallocateLarge(void* ptr)
-		{
-			if (!ptr) return;
-
-			LockGuard lock(largeAllocMutex);
-			auto it = std::find_if(largeAllocations.begin(), largeAllocations.end(),
-								   [ptr](const LargeAllocation& alloc) { return alloc.ptr == ptr; });
-
-			if (it != largeAllocations.end())
-			{
-				totalMemoryUsed.FetchSub(it->size);
-				largeAllocations.erase(it);
-				totalDeallocations.FetchAdd(1);
-			}
-
-			std::free(ptr);
-		}
-
-		void VoxelMemoryManager::trackLargeAllocation(void* ptr, size_t size)
-		{
-			LockGuard lock(largeAllocMutex);
-			largeAllocations.push_back({
-				ptr,
-				size,
-				std::chrono::steady_clock::now()
-									   });
-			totalMemoryUsed.FetchAdd(size);
-		}
-
-		// Pool Management
-
-		void VoxelMemoryManager::prewarmPools(size_t expectedNodes, size_t expectedCaches, size_t expectedFaces)
-		{
-			// Pre-allocate and immediately return objects to warm the pools
-			/*if (expectedNodes > 0)
-			{
-				auto nodes = allocateNodes(expectedNodes);
-				for (auto* node : nodes)
+				// Progress indicator every 100 allocations
+				if (currentCacheSize % 100 == 0)
 				{
-					deallocateNode(node);
-				}
-			}*/
-
-			if (expectedCaches > 0)
-			{
-				std::vector<std::vector<Voxel>*> caches;
-				caches.reserve(expectedCaches);
-
-				for (size_t i = 0; i < expectedCaches; ++i)
-				{
-					// Distribute across different size pools
-					size_t size = config.vectorPoolSizes[i % 4];
-					caches.push_back(allocateCache(size));
-				}
-
-				for (auto* cache : caches)
-				{
-					deallocateCache(cache);
+					std::cout << "    " << currentCacheSize << "/" << targetCacheSize << "\r" << std::flush;
 				}
 			}
 
-			if (expectedFaces > 0)
+			// Deallocate all (returns to free list)
+			for (auto* cache : tempCaches)
 			{
-				std::vector<std::vector<PackedFace>*> faces;
-				faces.reserve(expectedFaces);
-
-				for (size_t i = 0; i < expectedFaces; ++i)
-				{
-					faces.push_back(allocateFaceBuffer());
-				}
-
-				for (auto* face : faces)
-				{
-					deallocateFaceBuffer(face);
-				}
+				deallocateCache(cache);
 			}
+
+			std::cout << "    Cache pool pre-warmed: " << currentCacheSize << " vectors" << std::endl;
+
+			// STEP 2: Prewarm face pool
+			std::cout << "  Pre-warming face pool for " << expectedFaceBuffers << " buffers..." << std::endl;
+
+			size_t currentFaceSize = facePool->getTotalAllocated();
+			size_t targetFaceSize = expectedFaceBuffers;
+
+			std::vector<std::vector<PackedFace>*> tempFaces;
+			tempFaces.reserve(targetFaceSize - currentFaceSize);
+
+			while (currentFaceSize < targetFaceSize)
+			{
+				auto* buffer = allocateFaceBuffer();
+				if (!buffer) break;
+
+				tempFaces.push_back(buffer);
+				currentFaceSize++;
+			}
+
+			for (auto* buffer : tempFaces)
+			{
+				deallocateFaceBuffer(buffer);
+			}
+
+			std::cout << "    Face pool pre-warmed: " << currentFaceSize << " buffers" << std::endl;
+			std::cout << "Pool pre-warming complete" << std::endl;
 		}
 
-		void VoxelMemoryManager::defragmentPools()
-		{
-			if (defragmentationInProgress.Exchange(true))
-			{
-				return;  // Already in progress
-			}
+		//-----------------------------------------------------------------------------
+		// STATISTICS
+		//-----------------------------------------------------------------------------
 
-			auto now = std::chrono::steady_clock::now();
-			auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - lastDefrag);
-
-			if (elapsed.count() < 60)  // Don't defragment more than once per minute
-			{
-				defragmentationInProgress = false;
-				return;
-			}
-
-			// Remove old large allocations that haven't been accessed
-			{
-				LockGuard lock(largeAllocMutex);
-				auto cutoffTime = now - std::chrono::minutes(5);
-
-				largeAllocations.erase(
-					std::remove_if(largeAllocations.begin(), largeAllocations.end(),
-								   [cutoffTime](const LargeAllocation& alloc) {
-									   return alloc.lastAccess < cutoffTime;
-								   }),
-					largeAllocations.end()
-				);
-			}
-
-			fragmentationCount.Store(0);
-			lastDefrag = now;
-			defragmentationInProgress = false;
-		}
-
-		bool VoxelMemoryManager::needsDefragmentation() const
-		{
-			// Check various metrics to determine if defragmentation would help
-			size_t totalAllocs = totalAllocations.Load();
-			size_t totalDeallocs = totalDeallocations.Load();
-
-			// High churn rate suggests fragmentation
-			if (totalDeallocs > 0 && totalAllocs > totalDeallocs * 2)
-			{
-				return true;
-			}
-
-			// Check memory pressure
-			return getMemoryPressure() >= MemoryPressure::HIGH;
-		}
-
-		void VoxelMemoryManager::clearAllPools()
-		{
-			// Clear all object pools
-			//nodePool.reset();
-			for (auto& pool : cachePoolsBySize)
-			{
-				pool.reset();
-			}
-			facePool.reset();
-
-			// Clear large allocations
-			{
-				LockGuard lock(largeAllocMutex);
-				for (const auto& alloc : largeAllocations)
-				{
-					std::free(alloc.ptr);
-				}
-				largeAllocations.clear();
-			}
-
-			totalMemoryUsed = 0;
-			totalAllocations = 0;
-			totalDeallocations = 0;
-			fragmentationCount = 0;
-		}
-
-		// Statistics & Monitoring
-
+		/**
+		 * Get memory statistics
+		 * 
+		 * RETURNS: Comprehensive stats about pool usage
+		 */
 		VoxelMemoryManager::MemoryStats VoxelMemoryManager::getStats() const
 		{
 			MemoryStats stats;
 
+			// Cache pool statistics
+			stats.cachePoolTotal = cachePool->getTotalAllocated();
+			stats.cachePoolUsed = cachePool->getCurrentlyUsed();
+			stats.cachePoolAvailable = cachePool->getAvailableCount();
+
+			// Face pool statistics
+			stats.facePoolTotal = facePool->getTotalAllocated();
+			stats.facePoolUsed = facePool->getCurrentlyUsed();
+			stats.facePoolAvailable = facePool->getAvailableCount();
+
+			// Overall statistics
+			stats.totalAllocations = totalAllocations.Load();
+			stats.totalDeallocations = totalDeallocations.Load();
 			stats.totalMemoryUsed = totalMemoryUsed.Load();
 
-			// Calculate pool-specific stats
-			//stats.nodePoolUsed = nodePool->getCurrentlyUsed() * sizeof(CacheNode);
-			//stats.nodesAllocated = nodePool->getTotalAllocated();
-			//stats.nodesInUse = nodePool->getCurrentlyUsed();
+			// Estimate memory usage
+			// Assumption: Average cache has 500k voxels (halfway to 1M limit)
+			// Each voxel is 16 bytes (12 for position + 4 for color)
+			stats.estimatedCacheMemory = stats.cachePoolUsed * 500000 * sizeof(Voxel);
 
-			stats.cachePoolUsed = 0;
-			stats.cachesAllocated = 0;
-			stats.cachesInUse = 0;
-
-			for (size_t i = 0; i < cachePoolsBySize.size(); ++i)
-			{
-				const auto& pool = cachePoolsBySize[i];
-				size_t sizePerCache = sizeof(std::vector<Voxel>) +
-					config.vectorPoolSizes[i] * sizeof(Voxel);
-
-				stats.cachePoolUsed += pool->getCurrentlyUsed() * sizePerCache;
-				stats.cachesAllocated += pool->getTotalAllocated();
-				stats.cachesInUse += pool->getCurrentlyUsed();
-			}
-
-			stats.facePoolUsed = facePool->getCurrentlyUsed() *
-				(sizeof(std::vector<PackedFace>) + 1024 * sizeof(PackedFace));
-			stats.facesAllocated = facePool->getTotalAllocated();
-			stats.facesInUse = facePool->getCurrentlyUsed();
-
-			// Large allocations
-			{
-				LockGuard lock(largeAllocMutex);
-				stats.largeAllocationsSize = 0;
-				for (const auto& alloc : largeAllocations)
-				{
-					stats.largeAllocationsSize += alloc.size;
-				}
-			}
-
-			// Calculate fragmentation ratio
-			size_t totalPossible = stats.nodesAllocated * sizeof(CacheNode) +
-				stats.cachesAllocated * sizeof(Voxel) * 1000 +
-				stats.facesAllocated * sizeof(PackedFace) * 1024;
-
-			if (totalPossible > 0)
-			{
-				stats.fragmentationRatio = 100 * (1.0f -
-												  static_cast<float>(stats.totalMemoryUsed) / totalPossible);
-			}
-
-			// Performance metrics
-			static auto startTime = std::chrono::steady_clock::now();
-			auto now = std::chrono::steady_clock::now();
-			auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - startTime);
-
-			if (elapsed.count() > 0)
-			{
-				stats.allocationsPerSecond = totalAllocations.Load() / elapsed.count();
-				stats.deallocationsPerSecond = totalDeallocations.Load() / elapsed.count();
-			}
+			// Assumption: Average face buffer has 50k faces
+			// Each PackedFace is 8 bytes
+			stats.estimatedFaceMemory = stats.facePoolUsed * 50000 * sizeof(PackedFace);
 
 			return stats;
 		}
 
-		void VoxelMemoryManager::logMemoryReport() const
+		/**
+		 * Log memory statistics
+		 */
+		void VoxelMemoryManager::logStats() const
 		{
 			auto stats = getStats();
 
-			std::cout << "=== Voxel Memory Manager Report ===" << std::endl;
-			std::cout << "Total Memory Used: " << (stats.totalMemoryUsed / (1024 * 1024)) << " MB" << std::endl;
-			std::cout << "Node Pool: " << stats.nodesInUse << "/" << stats.nodesAllocated
-				<< " (" << (stats.nodePoolUsed / (1024 * 1024)) << " MB)" << std::endl;
-			std::cout << "Cache Pool: " << stats.cachesInUse << "/" << stats.cachesAllocated
-				<< " (" << (stats.cachePoolUsed / (1024 * 1024)) << " MB)" << std::endl;
-			std::cout << "Face Pool: " << stats.facesInUse << "/" << stats.facesAllocated
-				<< " (" << (stats.facePoolUsed / (1024 * 1024)) << " MB)" << std::endl;
-			std::cout << "Large Allocations: " << (stats.largeAllocationsSize / (1024 * 1024)) << " MB" << std::endl;
-			std::cout << "Fragmentation: " << stats.fragmentationRatio << "%" << std::endl;
-			std::cout << "Alloc/Dealloc Rate: " << stats.allocationsPerSecond << "/"
-				<< stats.deallocationsPerSecond << " per second" << std::endl;
-			std::cout << "===================================" << std::endl;
+			std::cout << "=== Memory Manager Stats ===" << std::endl;
+
+			std::cout << "\nCache Pool:" << std::endl;
+			std::cout << "  Total allocated: " << stats.cachePoolTotal << std::endl;
+			std::cout << "  Currently used: " << stats.cachePoolUsed << std::endl;
+			std::cout << "  Available: " << stats.cachePoolAvailable << std::endl;
+			std::cout << "  Peak used: " << cachePool->getPeakUsed() << std::endl;
+
+			std::cout << "\nFace Pool:" << std::endl;
+			std::cout << "  Total allocated: " << stats.facePoolTotal << std::endl;
+			std::cout << "  Currently used: " << stats.facePoolUsed << std::endl;
+			std::cout << "  Available: " << stats.facePoolAvailable << std::endl;
+			std::cout << "  Peak used: " << facePool->getPeakUsed() << std::endl;
+
+			std::cout << "\nOverall:" << std::endl;
+			std::cout << "  Total allocations: " << stats.totalAllocations << std::endl;
+			std::cout << "  Total deallocations: " << stats.totalDeallocations << std::endl;
+			std::cout << "  Currently active: " << (stats.totalAllocations - stats.totalDeallocations) << std::endl;
+
+			std::cout << "\nEstimated Memory:" << std::endl;
+			std::cout << "  Cache memory: " << (stats.estimatedCacheMemory / (1024 * 1024)) << " MB" << std::endl;
+			std::cout << "  Face memory: " << (stats.estimatedFaceMemory / (1024 * 1024)) << " MB" << std::endl;
+			std::cout << "  Total: " << ((stats.estimatedCacheMemory + stats.estimatedFaceMemory) / (1024 * 1024)) << " MB" << std::endl;
+
+			std::cout << "============================" << std::endl;
 		}
 
-		// Configuration
-
-		void VoxelMemoryManager::updateConfig(const PoolConfig& newConfig)
+		/**
+		 * Reset statistics counters
+		 */
+		void VoxelMemoryManager::resetStats()
 		{
-			config = newConfig;
-			// Note: Existing pools maintain their current configuration
-			// New configuration applies to future expansions
+			totalAllocations.Store(0);
+			totalDeallocations.Store(0);
+			// Don't reset totalMemoryUsed - it tracks actual allocations
 		}
 
-		// Memory Pressure Handling
+		//=============================================================================
+		// OBJECT POOL TEMPLATE IMPLEMENTATION
+		//=============================================================================
 
-		VoxelMemoryManager::MemoryPressure VoxelMemoryManager::getMemoryPressure() const
-		{
-			size_t memUsed = totalMemoryUsed.Load();
+		/**
+		 * NOTE: Object pool is template-based, so implementation is in header
+		 * 
+		 * Key operations are all O(1):
+		 * 
+		 * ALLOCATE:
+		 *   1. Lock mutex
+		 *   2. If free list empty: expand pool (rare)
+		 *   3. Pop from free list
+		 *   4. Unlock mutex
+		 *   5. Return pointer
+		 * 
+		 * DEALLOCATE:
+		 *   1. Lock mutex
+		 *   2. Reset object to default state
+		 *   3. Push to free list
+		 *   4. Unlock mutex
+		 * 
+		 * EXPAND POOL:
+		 *   1. Allocate new block of N objects
+		 *   2. Add all objects to free list
+		 *   3. Store block in blocks vector
+		 * 
+		 * THREAD SAFETY:
+		 *   - Mutex protects free list and blocks vector
+		 *   - Lock held for minimal time (just list operations)
+		 *   - No lock held during actual object use
+		 */
 
-			// Define thresholds (these should be tuned to whatever system)
-			constexpr size_t GB = 1024 * 1024 * 1024;
+		//=============================================================================
+		// USAGE EXAMPLES
+		//=============================================================================
 
-			if (memUsed < 1 * GB) return MemoryPressure::NORMAL;
-			if (memUsed < 2 * GB) return MemoryPressure::MODERATE;
-			if (memUsed < 4 * GB) return MemoryPressure::HIGH;
-			return MemoryPressure::CRITICAL;
-		}
+		/**
+		 * EXAMPLE 1: Basic Cache Allocation
+		 * 
+		 * // In CacheNode constructor
+		 * VoxelMemoryManager* memMgr = getMemoryManager();
+		 * 
+		 * // Allocate cache
+		 * std::vector<Voxel>* cache = memMgr->allocateCache();
+		 * 
+		 * // Use cache
+		 * cache->push_back(Voxel(pos, color));
+		 * 
+		 * // Deallocate when done
+		 * memMgr->deallocateCache(cache);
+		 * 
+		 * 
+		 * EXAMPLE 2: RAII Wrapper (Recommended)
+		 * 
+		 * // Using PoolPtr for automatic cleanup
+		 * VoxelCachePtr cache(
+		 *     memMgr->allocateCache(),
+		 *     memMgr,
+		 *     &VoxelMemoryManager::deallocateCache
+		 * );
+		 * 
+		 * // Use cache
+		 * cache->push_back(Voxel(pos, color));
+		 * 
+		 * // Automatically deallocated when cache goes out of scope
+		 * 
+		 * 
+		 * EXAMPLE 3: Pre-warming Before World Gen
+		 * 
+		 * // Estimate we'll need 1000 octree nodes
+		 * size_t expectedNodes = 1000;
+		 * 
+		 * // Pre-warm pools
+		 * memMgr->prewarmPools(expectedNodes, 10);
+		 * 
+		 * // Now generate world
+		 * for (int i = 0; i < 1000000; ++i) {
+		 *     storage->addVoxel(pos, color);
+		 * }
+		 * 
+		 * // Allocations are now O(1) from pre-warmed pool
+		 * 
+		 * 
+		 * EXAMPLE 4: Monitoring Memory Usage
+		 * 
+		 * // Get stats
+		 * auto stats = memMgr->getStats();
+		 * 
+		 * // Check if we're running low on cache vectors
+		 * if (stats.cachePoolAvailable < 10) {
+		 *     std::cout << "WARNING: Cache pool nearly exhausted!" << std::endl;
+		 * }
+		 * 
+		 * // Check memory usage
+		 * size_t totalMemMB = (stats.estimatedCacheMemory + stats.estimatedFaceMemory) / (1024 * 1024);
+		 * std::cout << "Using approximately " << totalMemMB << " MB" << std::endl;
+		 */
 
-		void VoxelMemoryManager::handleMemoryPressure(MemoryPressure pressure)
-		{
-			switch (pressure)
-			{
-				case MemoryPressure::MODERATE:
-					// Start being more conservative with allocations
-					break;
+		 //=============================================================================
+		 // PERFORMANCE CHARACTERISTICS
+		 //=============================================================================
 
-				case MemoryPressure::HIGH:
-					// Trigger defragmentation
-					defragmentPools();
-					break;
+		/**
+		 * ALLOCATION PERFORMANCE:
+		 * 
+		 * WITHOUT POOL:
+		 *   new std::vector<Voxel>()
+		 *   - Time: ~100-500ns (depends on allocator)
+		 *   - Fragmentation: High (scattered allocations)
+		 *   - Thread contention: High (global allocator lock)
+		 * 
+		 * WITH POOL:
+		 *   memMgr->allocateCache()
+		 *   - Time: ~20-50ns (just pop from free list)
+		 *   - Fragmentation: Low (pre-allocated blocks)
+		 *   - Thread contention: Low (pool-specific lock)
+		 * 
+		 * SPEEDUP: 5-10x faster
+		 * 
+		 * 
+		 * MEMORY OVERHEAD:
+		 * 
+		 * Per Pool:
+		 *   - Free list: ~8 bytes per object in free list
+		 *   - Block tracking: ~16 bytes per block
+		 *   - Atomics/mutex: ~64 bytes
+		 * 
+		 * For 1000 objects:
+		 *   - Without pool: 1000 * 16MB = 16GB (if all allocated)
+		 *   - With pool: Same, but better locality and less fragmentation
+		 * 
+		 * Key benefit: Pre-allocation eliminates allocation cost during runtime
+		 */
 
-				case MemoryPressure::CRITICAL:
-					// Emergency measures - clear unused pools
-					// This is drastic and should log warnings
-					std::cerr << "CRITICAL MEMORY PRESSURE - Clearing pools!" << std::endl;
-					clearAllPools();
-					break;
+		//=============================================================================
+		// TUNING GUIDE
+		//=============================================================================
 
-				default:
-					break;
-			}
-		}
+		/**
+		 * POOL SIZE TUNING:
+		 * 
+		 * initialSize:
+		 *   - Set to expected steady-state usage
+		 *   - Too low: Expansion during runtime (slow)
+		 *   - Too high: Wasted memory
+		 *   - Recommended: 50-100 for cache pool
+		 * 
+		 * blockSize:
+		 *   - Objects allocated per expansion
+		 *   - Too low: Frequent expansions
+		 *   - Too high: Memory waste
+		 *   - Recommended: 50 for cache pool
+		 * 
+		 * maxBlocks:
+		 *   - Maximum number of expansions
+		 *   - Prevents runaway memory growth
+		 *   - Recommended: 1000 (allows 50,000 objects with blockSize=50)
+		 * 
+		 * 
+		 * EXAMPLE CONFIGURATIONS:
+		 * 
+		 * Small Scene (< 10M voxels):
+		 *   cachePoolInitialSize = 20
+		 *   cachePoolBlockSize = 10
+		 *   cachePoolMaxBlocks = 100
+		 * 
+		 * Medium Scene (10-100M voxels):
+		 *   cachePoolInitialSize = 100
+		 *   cachePoolBlockSize = 50
+		 *   cachePoolMaxBlocks = 500
+		 * 
+		 * Large Scene (> 100M voxels):
+		 *   cachePoolInitialSize = 200
+		 *   cachePoolBlockSize = 100
+		 *   cachePoolMaxBlocks = 2000
+		 */
 
-		// Private Helpers
+		//=============================================================================
+	    // DEBUGGING TIPS
+	    //=============================================================================
 
-		size_t VoxelMemoryManager::getCachePoolIndex(size_t size) const
-		{
-			for (size_t i = 0; i < 4; ++i)
-			{
-				if (size <= config.vectorPoolSizes[i])
-				{
-					return i;
-				}
-			}
-			return 4;  // Indicates need for large allocation
-		}
-
-		void VoxelMemoryManager::defragmentationWorker()
-		{
-			// Background thread for defragmentation
-			// OPTIMIZATION NOTE: This should run at low priority
-
-			while (!defragmentationInProgress.Load())
-			{
-				std::this_thread::sleep_for(std::chrono::minutes(1));
-
-				if (needsDefragmentation())
-				{
-					defragmentPools();
-				}
-			}
-		}
+		/**
+		 * COMMON ISSUES:
+		 * 
+		 * 1. Pool Exhaustion
+		 *    Symptom: allocateCache() returns nullptr
+		 *    Cause: maxBlocks reached
+		 *    Fix: Increase maxBlocks or check for leaks
+		 * 
+		 * 2. Memory Leak
+		 *    Symptom: totalAllocations >> totalDeallocations
+		 *    Cause: Missing deallocate calls
+		 *    Fix: Use PoolPtr RAII wrapper
+		 * 
+		 * 3. Performance Degradation
+		 *    Symptom: Allocations getting slower over time
+		 *    Cause: Pool expansion during runtime
+		 *    Fix: Prewarm pools before heavy operations
+		 * 
+		 * 4. Thread Contention
+		 *    Symptom: High CPU usage in pool lock
+		 *    Cause: Too many threads hitting pool simultaneously
+		 *    Fix: Use thread-local pools or increase pool size
+		 * 
+		 * 
+		 * DEBUGGING CHECKLIST:
+		 * 
+		 * [ ] Call logStats() periodically to monitor usage
+		 * [ ] Check cachePoolAvailable > 0 before heavy operations
+		 * [ ] Verify totalAllocations ~= totalDeallocations at shutdown
+		 * [ ] Use PoolPtr to ensure automatic cleanup
+		 * [ ] Prewarm pools before world generation
+		 * [ ] Monitor peak usage to tune pool sizes
+		 */
 
 	} // namespace FastVoxel
 

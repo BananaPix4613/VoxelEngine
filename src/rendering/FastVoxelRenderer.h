@@ -5,8 +5,28 @@
 #include <memory>
 #include <unordered_map>
 #include <vector>
-#include <chrono>
+#include <future>
 #include <glm/glm.hpp>
+
+/**
+ * FastVoxelRenderer.h
+ * 
+ * GPU RENDERING SYSTEM
+ * 
+ * Purpose: Upload meshes to GPU and submit draw calls
+ * 
+ * Pipeline Position:
+ * 1. FastVoxelStorage extracts faces
+ * 2. FastMeshGenerator creates mesh
+ * 3. FastVoxelRenderer uploads -> GPU <- THIS
+ * 4. bgfx submits to graphics API
+ * 
+ * Philosophy: "One GPU buffer upload per chunk, straight through"
+ * - No Hi-Z occlusion (adds branching)
+ * - No transparent sorting (opaque voxels only)
+ * - Frustum culling only (done at face extraction time)
+ * - Simple cache: mesh ID -> GPU handles
+ */
 
 namespace VoxelEngine
 {
@@ -14,7 +34,23 @@ namespace VoxelEngine
 	namespace FastVoxel
 	{
 
-		// Render Data - GPU-side mesh representation
+		//=============================================================================
+		// RENDER DATA - GPU MESH HANDLE
+		//=============================================================================
+
+		/**
+		 * GPU-side mesh representation
+		 * 
+		 * Stores:
+		 * - Vertex buffer handle
+		 * - Index buffer handle
+		 * - Metadata (bounds, counts)
+		 * 
+		 * Lifetime:
+		 * - Created on first mesh upload
+		 * - Cached for reuse if mesh doesn't change
+		 * - Destroyed when cache evicted or renderer shutdown
+		 */
 		class RenderData
 		{
 		private:
@@ -29,15 +65,41 @@ namespace VoxelEngine
 			RenderData();
 			~RenderData();
 
-			// Upload mesh to GPU
+			/**
+			 * Upload mesh to GPU
+			 * 
+			 * Creates:
+			 * - Vertex buffer (bgfx::createVertexBuffer)
+			 * - Index buffer (bgfx::createIndexBuffer)
+			 * 
+			 * Memory: bgfx manages GPU memory internally
+			 * Ownership: Buffers destroyed in destructor
+			 * 
+			 * @param mesh CPU-side mesh to upload
+			 * @return true if upload successful
+			 */
 			bool upload(const FastMesh& mesh);
 
-			// Release GPU resources
+			/**
+			 * Release GPU resources
+			 * Called automatically in destructor
+			 */
 			void release();
 
-			// Submit for rendering
-			void submit(uint8_t viewId, bgfx::ProgramHandle program,
-						const float* modelMatrix = nullptr, uint64_t state = 0) const;
+			/**
+			 * Submit draw call for this mesh
+			 * 
+			 * CRITICAL PATH - Called every frame for visible meshes
+			 * 
+			 * @param viewId bgfx view ID (typically 0)
+			 * @param program Shader program handle
+			 * @param modelMatrix World transform (nullptr = identity)
+			 * @param state Render state flags (depth test, culling, etc.)
+			 */
+			void submit(uint8_t viewId,
+						bgfx::ProgramHandle program,
+						const float* modelMatrix = nullptr,
+						uint64_t state = 0) const;
 
 			// Query state
 			bool isValid() const { return valid; }
@@ -46,153 +108,98 @@ namespace VoxelEngine
 			uint32_t getTriangleCount() const { return indexCount / 3; }
 			const AABB& getBounds() const { return bounds; }
 
-			// Memory usage on GPU
-			size_t getGPUMemoryUsage() const;
-		};
-
-		// LOD Manager - Handles level of detail for rendering
-		class LODManager
-		{
-		public:
-			struct LODConfig
+			/**
+			 * Estimate GPU memory usage
+			 * Returns bytes used by vertex + index buffers
+			 */
+			size_t getGPUMemoryUsage() const
 			{
-				float distances[4] = { 50.0f, 150.0f, 300.0f, 600.0f };
-				float screenPercentages[4] = { 0.5f, 0.2f, 0.1f, 0.05f };
-				bool useScreenSpaceMetric = true;
-				bool smoothTransitions = true;
-				float transitionRange = 10.0f;
-			};
-
-		private:
-			LODConfig config;
-
-		public:
-			LODManager(const LODConfig& cfg = LODConfig()) : config(cfg) {}
-
-			// Determine LOD level for bounds
-			int calculateLOD(const AABB& bounds, const glm::vec3& cameraPos,
-							 const glm::mat4& viewProj, float screenHeight) const;
-
-			// Get transition factor for smooth LOD blending
-			float getTransitionFactor(float distance, int lodLevel) const;
-
-			const LODConfig& getConfig() const { return config; }
-			void setConfig(const LODConfig& cfg) { config = cfg; }
+				return vertexCount * sizeof(FastVertex) +
+					indexCount * sizeof(uint32_t);
+			}
 		};
 
-		struct SpatialMesh
-		{
-			std::unique_ptr<FastMesh> mesh;         // The actual mesh
-			std::unique_ptr<RenderData> renderData; // GPU buffers
-			AABB bounds;                            // Spatial bounds
-			uint32_t voxelVersion;                  // Version from voxel storage
-			int lodLevel;                           // LOD level this represents
-			bool hasChildren;                       // Whether this region has child meshes
+		//=============================================================================
+		// FAST VOXEL RENDERER
+		//=============================================================================
 
-			SpatialMesh() : voxelVersion(0), lodLevel(0), hasChildren(false) {}
-		};
-
-		class SpatialMeshCache
-		{
-		private:
-			// Hierarchical mesh storage: maps bounds -> mesh
-			std::unordered_map<uint64_t, SpatialMesh> meshes;
-			mutable Mutex cacheMutex;
-
-			FastVoxelStorage* voxelStorage;
-			FastMeshGenerator* meshGenerator;
-
-		public:
-			SpatialMeshCache(FastVoxelStorage* storage, FastMeshGenerator* generator)
-				: voxelStorage(storage), meshGenerator(generator) {}
-
-			// Get or generate mesh for a spatial region
-			SpatialMesh* getOrCreateMesh(const AABB& bounds, int lodLevel);
-
-			// Generate unique ID from bounds
-			uint64_t generateBoundsId(const AABB& bounds) const;
-
-			// Invalidate meshes in a region (when voxels change)
-			void invalidateRegion(const AABB& bounds);
-
-			// Clear all cached meshes
-			void clear();
-
-			// Get mesh if it exists
-			SpatialMesh* getMesh(const AABB& bounds);
-		};
-
-		// Fast Voxel Renderer
+		/**
+		 * Main rendering coordinator
+		 * 
+		 * Responsibilities:
+		 * - Initialize bgfx and shaders
+		 * - Cache GPU mesh uploads
+		 * - Submit draw calls
+		 * - Provide debug visualization
+		 * 
+		 * Does NOT handle:
+		 * - LOD decisions (that's CacheNode's job)
+		 * - Mesh generation (that's FastMeshGenerator)
+		 * - Face extraction (that's FastVoxelStorage)
+		 */
 		class FastVoxelRenderer
 		{
 		public:
-			// Render settings
+			//=====================================================================
+			// SETTINGS
+			//=====================================================================
+
 			struct Settings
 			{
-				// Visual settings
-				bool enableShadows = false;
-				bool enableSSAO = false;
-				bool enableFog = true;
-				float fogStart = 100.0f;
-				float fogEnd = 500.0f;
-				uint32_t fogColor = 0xFFCCCCCC;
-				uint32_t clearColor = 0x303030FF;
+				// Rendering features
+				bool enableFrustumCulling = true;   // Cull meshes outside frustum
+				bool enableBackfaceCulling = true;  // GPU-side backface culling
+				bool enableDepthTest = true;        // Z-buffer testing
+				bool enableWireframe = false;       // Wireframe mode for debugging
 
-				// Performance settings
-				bool enableFrustumCulling = true;
-				bool enableOcclusionCulling = false;
-				bool enableLOD = true;
-				bool enableInstancing = false;
-				uint32_t maxDrawCalls = 1000;
+				// Cache management
+				size_t maxCachedMeshes = 1000;      // Max GPU meshes to cache
+				size_t cacheEvictionBatchSize = 100; // Evict this many when full
 
-				// Occlusion culling settings
-				enum class OcclusionMethod
-				{
-					None,           // No occlusion culling
-					Conservative,   // Test against coarsest mip only
-					Hierarchical    // Full hierarchical descent
-				};
-				OcclusionMethod occlusionMethod = OcclusionMethod::Conservative;
-				bool readbackCoarsestMip = true;  // Read top mip to CPU for fast tests
-
-				// Quality settings
-				bool enableAntialiasing = true;
-				int msaaSamples = 4;
-				bool enableVSync = true;
-
-				// Debug settings
-				bool showWireframe = false;
-				bool showBounds = false;
-				bool showLODColors = false;
+				// Debug visualization
+				bool enableDebugDraw = true;        // Enable debug line rendering
+				uint32_t debugGridColor = 0x40FFFFFF;
+				uint32_t debugFrustumColor = 0xFF00FFFF;
 			};
 
-			// Performance statistics
-			struct Statistics
+			//=====================================================================
+			// STATISTICS
+			//=====================================================================
+
+			struct Stats
 			{
+				// Frame statistics (reset each frame)
 				uint32_t drawCalls = 0;
-				uint32_t trianglesSubmitted = 0;
-				uint32_t verticesSubmitted = 0;
 				uint32_t meshesRendered = 0;
 				uint32_t culledMeshes = 0;
-				double frameTime = 0;
-				double cpuTime = 0;
-				double gpuTime = 0;
+				uint64_t trianglesSubmitted = 0;
+				uint64_t verticesSubmitted = 0;
+
+				// Timing (milliseconds)
+				float frameTime = 0.0f;
+				float cpuTime = 0.0f;
+				float gpuTime = 0.0f;
 
 				// Running averages
-				double avgFrameTime = 0;
-				double avgCpuTime = 0;
-				double avgGpuTime = 0;
-				uint32_t frameCount = 0;
+				float avgFrameTime = 0.0f;
+				float avgCpuTime = 0.0f;
+				float avgGpuTime = 0.0f;
 
-				void update(double frame, double cpu, double gpu);
-				void reset();
+				// Cache statistics
+				size_t cachedMeshCount = 0;
+				size_t cacheHits = 0;
+				size_t cacheMisses = 0;
+				size_t gpuMemoryUsed = 0;  // Bytes
 			};
 
 		private:
-			// Shader programs
-			bgfx::ProgramHandle mainProgram;
-			bgfx::ProgramHandle shadowProgram;
-			bgfx::ProgramHandle debugProgram;
+			Settings settings;
+			Stats stats;
+
+			// bgfx resources
+			bgfx::ProgramHandle mainProgram;      // Opaque voxel shader
+			bgfx::ProgramHandle debugProgram;     // Debug line shader
+			bgfx::ProgramHandle shadowProgram;    // Shadow pass shader
 
 			// Uniforms
 			bgfx::UniformHandle u_lightDir;
@@ -204,248 +211,311 @@ namespace VoxelEngine
 			bgfx::FrameBufferHandle shadowMap;
 			bgfx::FrameBufferHandle ssaoBuffer;
 
-			// Hierarchical Z-Buffer occlusion culling
-			bgfx::TextureHandle depthTexture;
-			bgfx::TextureHandle hiZBuffer;
-			bgfx::FrameBufferHandle depthPrepassFB;
-			bgfx::ProgramHandle hiZDownsampleProgram;
-			bgfx::ProgramHandle occlusionTestProgram;
-			bgfx::ProgramHandle depthPrepassProgram;
-			uint32_t hiZLevels;
-			std::vector<float> hiZCPUData;
-
-			bool initialized;
-
-			// Occlusion query stats
-			struct OcclusionStats
-			{
-				uint32_t testsPerformed = 0;
-				uint32_t objectsOccluded = 0;
-				uint32_t conservativeTests = 0;
-				uint32_t hierarchicalTests = 0;
-			} mutable occlusionStats;
-
-			// GPU occlusion testing
-			struct OcclusionTestAABB
-			{
-				glm::vec4 min; // xyz = min, w = unused
-				glm::vec4 max; // xyz = max, w = unused
-			};
-
-			struct OcclusionFrame
-			{
-				std::vector<OcclusionTestAABB> aabbs;
-				std::vector<uint32_t> results;
-				bgfx::DynamicVertexBufferHandle aabbBuffer;
-				bgfx::DynamicIndexBufferHandle resultBuffer;
-				bool hasResults = false;
-			};
-
-			static const size_t OCCLUSION_RING_BUFFER_SIZE = 3; // 3 frames of latency
-			static const size_t MAX_OCCLUSION_TESTS_PER_FRAME = 1024;
-
-			std::array<OcclusionFrame, OCCLUSION_RING_BUFFER_SIZE> occlusionFrames;
-			size_t currentOcclusionFrame = 0;
-
-			// Mapping between current frame AABBs and ring buffer indices
-			std::unordered_map<size_t, size_t> occlusionIndexMap;
-
-			bgfx::UniformHandle u_hiZParams;  // Uniform for Hi-Z parameters
-
-			// Settings
-			Settings settings;
-
-			// View matrices
+			// View/projection matrices
 			glm::mat4 viewMatrix;
 			glm::mat4 projMatrix;
 			glm::mat4 viewProjMatrix;
-			glm::vec3 cameraPosition;
+			glm::vec3 cameraPos;
 			Frustum viewFrustum;
 
-			// Window dimensions
-			uint32_t windowWidth;
-			uint32_t windowHeight;
-
-			// LOD management
-			std::unique_ptr<LODManager> lodManager;
-
-			// Mesh data cache
-			std::unique_ptr<SpatialMeshCache> spatialMeshCache;
-
-			// Render data cache
-			struct CachedRenderData
-			{
-				std::unique_ptr<RenderData> data;
-				std::chrono::steady_clock::time_point lastUsed;
-			};
-
-			std::unordered_map<uint64_t, CachedRenderData> renderCache;
+			// Render cache: mesh ID -> GPU data
+			std::unordered_map<uint64_t, std::unique_ptr<RenderData>> renderCache;
 			mutable Mutex cacheMutex;
 
-			// Performance statistics
-			Statistics stats;
-			std::chrono::high_resolution_clock::time_point frameStartTime;
-
-			// Debug rendering helpers
-			bgfx::VertexBufferHandle debugVertexBuffer;
-			bgfx::IndexBufferHandle debugIndexBuffer;
-
-			// Debug line batching system
-			struct DebugLineVertex
+			// Debug rendering
+			struct DebugVertex
 			{
 				glm::vec3 position;
 				uint32_t color;
 			};
-			
-			std::vector<DebugLineVertex> debugLinesBatch;
-			static const size_t MAX_DEBUG_LINES = 10000; // Maximum lines per frame
+			std::vector<DebugVertex> debugLinesBatch;
+
+			// Initialization state
+			bool initialized = false;
+			int screenWidth = 1920;
+			int screenHeight = 1080;
 
 		public:
-			FastVoxelRenderer();
+			FastVoxelRenderer() = default;
 			~FastVoxelRenderer();
 
-			// Initialization
-			bool initialize(uint32_t width, uint32_t height, void* nativeWindowHandle = nullptr);
+			//=====================================================================
+			// INITIALIZATION
+			//=====================================================================
+
+			/**
+			 * Initialize renderer and bgfx
+			 * 
+			 * Steps:
+			 * 1. Initialize bgfx with platform handle
+			 * 2. Load shaders for current renderer backend
+			 * 3. Create shader programs
+			 * 4. Setup default render state
+			 * 
+			 * @param width Screen width
+			 * @param height Screen height
+			 * @param nativeWindowHandle Platform window handle
+			 * @return true if initialization successful
+			 * 
+			 * Called by: VoxelApplication::Initialize()
+			 */
+			bool initialize(int width, int height, void* nativeWindowHandle = nullptr);
+
+			/**
+			 * Shutdown renderer
+			 * Releases all GPU resources and bgfx
+			 * 
+			 * Called by: VoxelApplication::Shutdown();
+			 */
 			void shutdown();
 
-			// Frame Management
+			//=====================================================================
+			// FRAME MANAGEMENT
+			//=====================================================================
+
+			/**
+			 * Begin frame rendering
+			 * 
+			 * Steps:
+			 * 1. Clear render targets
+			 * 2. Set view/projection matrices
+			 * 3. Reset frame statistics
+			 * 
+			 * Called by: VoxelApplication::Render() at frame start
+			 */
 			void beginFrame();
+
+			/**
+			 * End frame rendering
+			 * 
+			 * Steps:
+			 * 1. Flush debug geometry
+			 * 2. Update statistics
+			 * 3. Call bgfx::frame() to present
+			 * 
+			 * Called by: VoxelApplication::Render() at frame end
+			 */
 			void endFrame();
 
-			// Camera Setup
+			/**
+			 * Handle window resize
+			 */
+			void resize(int width, int height);
+
+			//=====================================================================
+			// CAMERA SETUP
+			//=====================================================================
+
+			/**
+			 * Set view matrix and camera position
+			 * Camera position used for frustum culling
+			 */
 			void setViewMatrix(const glm::mat4& view, const glm::vec3& camPos);
+
+			/**
+			 * Set projection matrix
+			 */
 			void setProjectionMatrix(const glm::mat4& proj);
+
+			/**
+			 * Update view-projection and rebuild frustum
+			 * Called after matrix changes
+			 */
 			void updateViewProjection();
-
-			const glm::mat4& getViewMatrix() const { return viewMatrix; }
-			const glm::mat4& getProjectionMatrix() const { return projMatrix; }
-			const glm::vec3& getCameraPosition() const { return cameraPosition; }
+			
 			Frustum getViewFrustum() const { return viewFrustum; }
+			const glm::mat4& getViewProjMatrix() const { return viewProjMatrix; }
+			const glm::vec3& getCameraPosition() const { return cameraPos; }
+			const int getScreenWidth() const { return screenWidth; }
+			const int getScreenHeight() const { return screenHeight; }
 
-			bool isInitialized() const { return initialized; }
+			//=====================================================================
+			// MESH RENDERING (Primary Path)
+			//=====================================================================
+			
+			/**
+			 * Render a single mesh
+			 * 
+			 * PRIMARY RENDER PATH
+			 * 
+			 * Steps:
+			 * 1. Check if mesh is already in GPU cache
+			 * 2. If not cached: upload to GPU and cache
+			 * 3. Test frustum culling against mesh bounds
+			 * 4. If visible: submit draw call
+			 * 5. Update statistics
+			 * 
+			 * Cache Key: Hash of mesh vertex/index data
+			 * 
+			 * @param mesh CPU-side mesh to render
+			 * 
+			 * Called by: RenderPipeline after mesh generation
+			 */
+			void renderMesh(const FastMesh& mesh);
 
-			// Mesh Rendering
-			// Render a pre-generated mesh
-			void renderMesh(const FastMesh& mesh, const glm::mat4& modelMatrix = glm::mat4(1.0f));
-
-			// Render with cached GPU data
-			void renderMeshCached(uint64_t meshId, const FastMesh& mesh,
-								  const glm::mat4& modelMatrix = glm::mat4(1.0f));
-
-			// Direct render from voxel storage
+			/**
+			 * Render voxel storage directly (legacy sync path)
+			 * 
+			 * Steps:
+			 * 1. Extract visible faces
+			 * 2. Generate mesh
+			 * 3. Render mesh
+			 * 
+			 * Used when async mesh generation is disabled
+			 * 
+			 * @param storage Voxel storage to render
+			 * @param generator Mesh generator to use
+			 */
 			void renderVoxelStorage(FastVoxelStorage& storage, FastMeshGenerator& generator);
 
-			// Render with custom shader
-			void renderMeshWithProgram(const FastMesh& mesh, bgfx::ProgramHandle program,
-									   const glm::mat4& modelMatrix = glm::mat4(1.0f));
+			//=====================================================================
+			// CACHE MANAGEMENT
+			//=====================================================================
 
-			// Batch Rendering
-			struct RenderBatch
-			{
-				const FastMesh* mesh;
-				glm::mat4 modelMatrix;
-				int lodLevel;
-				float sortKey;
-			};
-
-			void submitBatch(const std::vector<RenderBatch>& batch);
-
-			// Shadow Rendering
-			void beginShadowPass(const glm::mat4& lightViewProj);
-			void endShadowPass();
-			void renderMeshToShadowMap(const FastMesh& mesh, const glm::mat4& modelMatrix);
-
-			// Post-Processing
-			void applySSAO();
-			void applyFog();
-			void applyAntialiasing();
-
-			// Window Management
-			void resize(uint32_t width, uint32_t height);
-			uint32_t getWidth() const { return windowWidth; }
-			uint32_t getHeight() const { return windowHeight; }
-
-			// Settings
-			const Settings& getSettings() const { return settings; }
-			void setSettings(const Settings& s);
-			void toggleWireframe() { settings.showWireframe = !settings.showWireframe; }
-			void toggleBounds() { settings.showBounds = !settings.showBounds; }
-
-			// LOD Management
-			LODManager* getLODManager() { return lodManager.get(); }
-			const LODManager* getLODManager() const { return lodManager.get(); }
-
-			// Cache Management
+			/**
+			 * Clear all cached GPU meshes
+			 * Useful when voxel data changes significantly
+			 */
 			void clearRenderCache();
-			void pruneRenderCache(size_t maxEntries);
-			size_t getRenderCacheSize() const;
+
+			/**
+			 * Evict least recently used meshes
+			 * Called automatically when cache is full
+			 */
+			void evictOldestCacheEntries(size_t count);
+
+			size_t getRenderCacheSize() const
+			{
+				LockGuard lock(cacheMutex);
+				return renderCache.size();
+			}
+
 			size_t getRenderCacheMemoryUsage() const;
 
-			// Statistics
-			const Statistics& getStats() const { return stats; }
-			const OcclusionStats& getOcclusionStats() const { return occlusionStats; }
-			void resetStats() { stats.reset(); }
+			//=====================================================================
+			// DEBUG VISUALIZATION
+			//=====================================================================
+
+			/**
+			 * Draw debug line
+			 * Batched and rendered in endFrame()
+			 */
+			void debugDrawLine(const glm::vec3& start, const glm::vec3& end, uint32_t color = 0xFFFFFFFF);
+
+			/**
+			 * Draw debug AABB wireframe
+			 */
+			void debugDrawBox(const AABB& box, uint32_t color = 0xFFFFFFFF);
+
+			/**
+			 * Draw frustum wireframe
+			 */
+			void debugDrawFrustum(const Frustum& frustum, uint32_t color = 0xFF00FFFF);
+
+			/**
+			 * Draw world grid
+			 */
+			void debugDrawGrid(float size = 1000.0f, float step = 10.0f, uint32_t color = 0x40FFFFFF);
+
+			//=====================================================================
+			// SETTINGS & STATISTICS
+			//=====================================================================
+
+			const Settings& getSettings() const { return settings; }
+			void setSettings(const Settings& s) { settings = s; }
+
+			const Stats& getStats() const { return stats; }
+			void resetStats();
 			void logStats() const;
 
-			// Debug Rendering
-			void debugDrawBox(const AABB& box, uint32_t color = 0xFF00FF00);
-			void debugDrawFrustum(const Frustum& frustum, uint32_t color = 0xFFFF0000);
-			void debugDrawLine(const glm::vec3& start, const glm::vec3& end, uint32_t color = 0xFFFFFFFF);
-			void debugDrawSphere(const glm::vec3& center, float radius, uint32_t color = 0xFF0000FF);
-			void debugDrawGrid(float size, float step, uint32_t color = 0xFF808080);
-
 		private:
-			// Shader Management
+			//=====================================================================
+			// INTERNAL HELPERS
+			//=====================================================================
+
+			/**
+			 * Load shaders for current rendering backend
+			 * Searches: shaders/compiled/{renderer_name}/
+			 */
 			bool loadShaders();
-			bgfx::ProgramHandle loadProgram(const char* vsPath, const char* fsPath);
 
-			// Render State
-			uint64_t getDefaultRenderState() const;
-			uint64_t getWireframeRenderState() const;
-			uint64_t getShadowRenderState() const;
+			/**
+			 * Generate cache key from mesh data
+			 * Simple hash of vertex + index data
+			 */
+			uint64_t generateMeshCacheKey(const FastMesh& mesh) const;
 
-			// Culling
-			bool isInFrustum(const AABB& bounds) const;
-			bool isOccluded(const AABB& bounds) const;
-			void createHiZResources();
-			void destroyHiZResources();
-			void executeGPUOcclusionTests();
-			void executeDepthPrepass(const std::vector<RenderBatch>& batch);
-			void buildHiZPyramid();
-
-			// Sorting
-			float calculateSortKey(const glm::vec3& position) const;
-			void sortRenderBatch(std::vector<RenderBatch>& batch);
-
-			// GPU Upload
+			/**
+			 * Get or create RenderData for mesh
+			 * Returns cached RenderData if available, uploads new one if not
+			 */
 			RenderData* getOrCreateRenderData(uint64_t meshId, const FastMesh& mesh);
-			void uploadMeshToGPU(const FastMesh& mesh, RenderData& renderData);
+			
+			/**
+			 * Test if mesh bounds are in frustum
+			 * Returns false if completely outside (cull)
+			 */
+			bool shouldCullMesh(const AABB& meshBounds) const;
 
-			// Debug Helpers
-			void createDebugGeometry();
-			void updateDebugBuffers();
-			uint32_t getLODColor(int lodLevel) const;
+			/**
+			 * Flush batched debug lines
+			 * Called by: endFrame()
+			 */
 			void flushDebugLines();
+
+			/**
+			 * Update running average statistics
+			 */
+			void updateRunningAverages();
 		};
 
-		// Render Pipeline Coordinator
+		//=============================================================================
+		// RENDER PIPELINE - ASYNC COORDINATOR
+		//=============================================================================
+
+		/**
+		 * Coordinates async mesh generation and rendering
+		 * 
+		 * Purpose: Smooth frame rates via background mesh generation
+		 * 
+		 * Features:
+		 * - Async mesh generation on worker threads
+		 * - Predictive loading based on camera velocity
+		 * - Queue management (prevent memory bloat)
+		 * 
+		 * Pipeline:
+		 * 1. Update: Calculate camera velocity, predict positions
+		 * 2. Submit async tasks for predicted regions
+		 * 3. Render: Consume completed meshes, submit to renderer
+		 */
 		class RenderPipeline
 		{
 		public:
-			// Pipeline configuration
 			struct Config
 			{
+				// Async mesh generation
 				bool asyncMeshGeneration = true;
-				bool enablePredictiveLoading = true;
-				size_t meshGenerationThreads = 4;
-				size_t maxPendingMeshes = 16;
-				float updateRadius = 500.0f;
+				size_t meshGenerationThreads = 4;  // 0 = auto-detect
+				size_t maxPendingMeshes = 8;       // Limit queue size
 
-				// Predictive loading parameters
-				float predictionMinSpeed = 0.5f;      // Minimum speed to trigger prediction
-				float predictionTimeHorizon = 1.5f;   // How far ahead to predict (seconds)
-				int predictionSteps = 3;              // Number of prediction points
-				float velocitySmoothingFactor = 0.3f; // Exponential smoothing (0-1)
+				// Predictive loading
+				bool enablePredictiveLoading = true;
+				float predictionTimeHorizon = 1.5f;    // Seconds to predict ahead
+				int predictionSteps = 3;               // Number of prediction points
+				float predictionMinSpeed = 0.5f;       // Min speed to trigger
+				float velocitySmoothingFactor = 0.3f;  // Exponential smoothing
+
+				// Update radius
+				float updateRadius = 500.0f;  // Radius around camera to extract
+			};
+
+			struct PipelineStats
+			{
+				size_t meshesInFlight;       // Currently generating
+				size_t meshesCompleted;      // Total completed this session
+				double averageMeshGenTime;   // Milliseconds
+				double averageRenderTime;    // Milliseconds
+				uint32_t queuedTasks;        // Tasks waiting in thread pool
 			};
 
 		private:
@@ -454,21 +524,20 @@ namespace VoxelEngine
 			FastVoxelRenderer* renderer;
 
 			Config config;
+			PipelineStats stats;
 
 			// Async mesh generation
 			ThreadPool* meshWorkers;
+			std::queue<std::future<std::unique_ptr<FastMesh>>> pendingMeshes;
+			mutable Mutex pendingMutex;
 
-			// Update tracking variables
+			// Camera tracking for prediction
 			glm::vec3 lastCameraPosition;
 			glm::vec3 cameraVelocity;
 			glm::vec3 cameraAcceleration;
 			float timeSinceLastUpdate;
 			bool firstUpdate;
-			std::vector<glm::vec3> predictedPositions; // Queue of predicted mesh generation points
-
-			// Queue for pending async meshes
-			std::queue<std::future<std::unique_ptr<FastMesh>>> pendingMeshes;
-			mutable Mutex pendingMutex;
+			std::vector<glm::vec3> predictedPositions;
 
 			Atomic<bool> shutdownRequested{ false };
 
@@ -478,34 +547,57 @@ namespace VoxelEngine
 						   FastVoxelRenderer* renderer);
 			~RenderPipeline();
 
-			// Execute full render pipeline
+			/**
+			 * Execute render pipeline for frame
+			 * 
+			 * MAIN RENDER PATH
+			 * 
+			 * Steps:
+			 * 1. Check for completed async meshes
+			 * 2. Render all completed meshes
+			 * 3. Generate main mesh (async or sync)
+			 * 4. Update statistics
+			 * 
+			 * @param cameraPos Current camera position
+			 * 
+			 * Called by: VoxelApplication::Render()
+			 */
 			void render(const glm::vec3& cameraPos);
 
-			// Update pipeline (generate meshes, update LOD, etc.)
+			/**
+			 * Update pipeline (generate predictive meshes)
+			 * 
+			 * Steps:
+			 * 1. Calculate camera velocity from position delta
+			 * 2. Smooth velocity with exponential smoothing
+			 * 3. Predict future positions using physics
+			 * 4. Submit async mesh generation for predictions
+			 * 5. Clear stale meshes from queue
+			 * 
+			 * @param deltaTime Time since last update
+			 * 
+			 * Called by: VoxelApplication::Update()
+			 */
 			void update(float deltaTime);
 
-			void clearStaleMeshes();
-			void generatePredictiveMeshes();
-
-			// Configuration
 			const Config& getConfig() const { return config; }
 			void setConfig(const Config& cfg) { config = cfg; }
 
-			// Get worker pool status
 			bool isWorkerPoolActive() const { return meshWorkers != nullptr && meshWorkers->IsRunning(); }
-			uint32_t getQueuedTasks() const { return meshWorkers ? meshWorkers->GetQueueSize() : 0; }
 
-			// Performance
-			struct PipelineStats
-			{
-				size_t meshesInFlight;
-				size_t meshesCompleted;
-				double averageMeshGenTime;
-				double averageRenderTime;
-				uint32_t queuedTasks;
-			};
+			const PipelineStats& getStats() const { return stats; }
 
-			PipelineStats getStats() const;
+		private:
+			/**
+			 * Remove meshes pending too long
+			 * Prevents memory bloat if generation is slow
+			 */
+			void clearStaleMeshes();
+
+			/**
+			 * Generate meshes for predicted camera positions
+			 */
+			void generatePredictiveMeshes();
 		};
 
 	} // namespace FastVoxel

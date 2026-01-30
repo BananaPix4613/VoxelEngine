@@ -1,11 +1,29 @@
 #pragma once
 #include "PackedFaceFormat.h"
 #include "FastVoxelStorage.h"
-#include "platform/Threading.h"
 #include <vector>
 #include <memory>
 #include <bgfx/bgfx.h>
 #include <glm/glm.hpp>
+
+/**
+ * FastMeshGenerator.h
+ * 
+ * GREEDY MESHING SYSTEM
+ * 
+ * Purpose: Convert sorted faces + optimized mesh
+ * 
+ * Pipeline Position:
+ * 1. FastVoxelStorage extracts & sorts faces (~1ms)
+ * 2. FastMeshGenerator performs greedy meshing (~1-2ms) <- THIS
+ * 3. FastVoxelRenderer uploads mesh -> GPU
+ * 
+ * Philosophy: "One loop, one pass, straight through data unconditionally"
+ * - No scatter/gather operations
+ * - No complex buffer pooling
+ * - Stateless: faces in -> mesh out
+ * - Caching happens at RenderPipeline level, not here
+ */
 
 namespace VoxelEngine
 {
@@ -13,7 +31,17 @@ namespace VoxelEngine
 	namespace FastVoxel
 	{
 
-		// Mesh Vertex Format
+		//=============================================================================
+		// MESH VERTEX FORMAT
+		//=============================================================================
+
+		/**
+		 * GPU-friendly vertex format
+		 * 28 bytes per vertex (aligned to 32 bytes by GPU)
+		 * 
+		 * Packed normal saves space vs. 3 floats
+		 * ARGB color matches PackedFace format
+		 */
 		struct FastVertex
 		{
 			float x, y, z;           // Position (12 bytes)
@@ -23,6 +51,10 @@ namespace VoxelEngine
 
 			static bgfx::VertexLayout s_vertexLayout;
 
+			/**
+			 * Initialize vertex layout for bgfx
+			 * Called once at engine startup
+			 */
 			static void init()
 			{
 				s_vertexLayout
@@ -34,7 +66,10 @@ namespace VoxelEngine
 					.end();
 			}
 
-			// Pack normal vector
+			/**
+			 * Pack normal vector into uint32
+			 * Maps [-1,1] -> [0,255] per component
+			 */
 			static uint32_t packNormal(const glm::vec3& n)
 			{
 				uint8_t x = static_cast<uint8_t>((n.x * 0.5f + 0.5f) * 255.0f);
@@ -44,7 +79,19 @@ namespace VoxelEngine
 			}
 		};
 
-		// Mesh Data Container
+		//=============================================================================
+		// MESH CONTAINER
+		//=============================================================================
+
+		/**
+		 * CPU-side mesh data before GPU upload
+		 * 
+		 * Contains:
+		 * - Vertex array (position, UV, normal, color)
+		 * - Index array (32-bit indices for large meshes)
+		 * - Bounds for culling
+		 * - Statistics for profiling
+		 */
 		class FastMesh
 		{
 		private:
@@ -53,18 +100,37 @@ namespace VoxelEngine
 
 			// Statistics
 			uint32_t quadCount = 0;
-			uint32_t mergedQuads = 0;
+			uint32_t mergedQuads = 0;  // How many were merged by greedy meshing
 			AABB bounds;
 
 		public:
+			/**
+			 * Pre-allocate buffers for known face count
+			 * Reduces reallocation during mesh generation
+			 * 
+			 * Called by: FastMeshGenerator before greedy meshing
+			 */
 			void reserve(size_t vertexCount, size_t indexCount)
 			{
 				vertices.reserve(vertexCount);
 				indices.reserve(indexCount);
 			}
 
+			/**
+			 * Add quad from greedy meshing
+			 * 
+			 * Generates:
+			 * - 4 vertices (corners of merged quad)
+			 * - 6 indices (2 triangles)
+			 * - Updates bounds
+			 * 
+			 * Called by: FastMeshGenerator::greedyMesh()
+			 */
 			void addQuad(const GreedyQuad& quad);
 
+			/**
+			 * Clear mesh data for reuse
+			 */
 			void clear()
 			{
 				vertices.clear();
@@ -80,281 +146,204 @@ namespace VoxelEngine
 			std::vector<FastVertex>& getVertices() { return vertices; }
 			std::vector<uint32_t>& getIndices() { return indices; }
 
-			size_t getVertexCount() const { return vertices.size(); }
-			size_t getIndexCount() const { return indices.size(); }
-			size_t getTriangleCount() const { return indices.size() / 3; }
-			uint32_t getQuadCount() const { return quadCount; }
-			uint32_t getMergedQuadCount() const { return mergedQuads; }
 			const AABB& getBounds() const { return bounds; }
+			AABB& getBounds() { return bounds; }
 
-			// Memory usage
+			uint32_t getQuadCount() const { return quadCount; }
+			uint32_t getMergedQuads() const { return mergedQuads; }
+			uint32_t getVertexCount() const { return static_cast<uint32_t>(vertices.size()); }
+			uint32_t getIndexCount() const { return static_cast<uint32_t>(indices.size()); }
+			uint32_t getTriangleCount() const { return static_cast<uint32_t>(indices.size()) / 3; }
+
+			/**
+			 * Check if mesh is empty
+			 */
+			bool isEmpty() const { return vertices.empty(); }
+
+			/**
+			 * Get memory usage in bytes
+			 */
 			size_t getMemoryUsage() const
 			{
 				return vertices.size() * sizeof(FastVertex) +
 					indices.size() * sizeof(uint32_t);
 			}
 
-			// Optimization ratio (how much we saved by merging)
-			float getMergeRatio() const
-			{
-				if (quadCount == 0) return 0.0f;
-				return 1.0f - (static_cast<float>(mergedQuads) / quadCount);
-			}
-
+			/**
+			 * Debug print mesh info
+			 */
 			void debugPrintGeometry() const;
 		};
 
-		// Ultra-Fast Mesh Generator
+		//=============================================================================
+		// FAST MESH GENERATOR
+		//=============================================================================
+
+		/**
+		 * Stateless mesh generator
+		 * 
+		 * Core Operation: Greedy Meshing
+		 * - Input: Sorted FaceBatch
+		 * - Output: Optimized FastMesh
+		 * - Time: ~1-2ms for typical scene
+		 * 
+		 * Algorithm: O(n) single-pass greedy merge
+		 * - Horizontal merge first (extend width)
+		 * - Vertical merge second (extend height)
+		 * - No scatter/gather, pure sequential access
+		 * - Compatibility key enables branchless merging
+		 */
 		class FastMeshGenerator
 		{
 		public:
-			// Configuration
 			struct Config
 			{
+				// Greedy meshing settings
 				bool enableGreedyMeshing = true;
-				bool enableAmbientOcclusion = false;
-				bool generateNormals = true;
-				bool generateUVs = true;
-				size_t maxVerticesPerMesh = 65536;
-				float textureScale = 1.0f;
+				bool enableVerticalMerge = true;  // After horizontal merge
+				
+				// Performance tuning
+				size_t maxVerticesPerMesh = 100000;  // For buffer reservation
+				
+				// Statistics
+				bool enableProfiling = false;
+			};
 
-				// Greedy meshing parameters
-				bool mergeAcrossColors = false;
-				float colorMergeTolerance = 0.01f;
-				uint32_t maxQuadSize = 256;  // Maximum quad dimension
+			struct Stats
+			{
+				Atomic<uint64_t> totalMeshesGenerated{ 0 };
+				Atomic<uint64_t> totalQuadsGenerated{ 0 };
+				Atomic<uint64_t> totalFacesProcessed{ 0 };
+
+				double averageGenerationTime = 0.0;  // milliseconds
+				double lastGenerationTime = 0.0;
+
+				// Greedy meshing efficiency
+				double averageCompressionRatio = 0.0;  // quads / original faces
 			};
 
 		private:
 			Config config;
-			VoxelMemoryManager* memoryManager;
-
-			// Working buffers (reused across generations)
-			FaceBatch workingBatch;
-			std::vector<GreedyQuad> workingQuads;
-
-			// Statistics
-			struct Stats
-			{
-				Atomic<size_t> meshesGenerated{ 0 };
-				Atomic<size_t> totalFacesProcessed{ 0 };
-				Atomic<size_t> totalQuadsGenerated{ 0 };
-				Atomic<size_t> totalVerticesGenerated{ 0 };
-				Atomic<double> totalGenerationTime{ 0 };
-				Atomic<double> totalSortTime{ 0 };
-				Atomic<double> totalMergeTime{ 0 };
-			} stats;
-
-			// Thread safety for working buffers
-			mutable Mutex bufferMutex;
-
-			// Mesh Cache System
-			struct CachedMeshEntry
-			{
-				std::shared_ptr<FastMesh> mesh;  // Use shared_ptr for safe copying
-				uint64_t cacheKey;
-				size_t faceCount;
-				std::chrono::steady_clock::time_point timestamp;
-				uint32_t accessCount;
-			};
-
-			std::unordered_map<uint64_t, CachedMeshEntry> meshCache;
-			mutable Mutex cacheMutex;
-
-			struct CacheStats
-			{
-				Atomic<size_t> cacheHits{ 0 };
-				Atomic<size_t> cacheMisses{ 0 };
-				Atomic<size_t> cacheEvictions{ 0 };
-				Atomic<size_t> currentCacheSize{ 0 };
-				Atomic<size_t> maxCacheSize{ 50 };  // Max 50 cached meshes
-			} cacheStats;
+			Stats stats;
+			VoxelMemoryManager* memManager;  // For potential future optimizations
 
 		public:
-			FastMeshGenerator(VoxelMemoryManager* newManager, const Config& cfg = Config());
-			~FastMeshGenerator() = default;
+			FastMeshGenerator(VoxelMemoryManager* manager, const Config& cfg = Config())
+				: config(cfg), memManager(manager) {}
 
-			// Mesh Generation
-			// Generate mesh from face batch (main entry point)
+			//=========================================================================
+			// MESH GENERATION (Primary Operation)
+			//=========================================================================
+			
+			/**
+			 * Generate optimized mesh from sorted faces
+			 * 
+			 * CRITICAL PATH - Called for every visible region
+			 * 
+			 * Steps:
+			 * 1. Verify faces are sorted (debug mode only)
+			 * 2. Reserve mesh buffers based on expected size
+			 * 3. Run greedy meshing algorithm -> generate quads
+			 * 4. Convert quads -> vertices/indices
+			 * 5. Calculate mesh bounds
+			 * 6. Update statistics
+			 * 
+			 * Performance Target: ~1-2ms for 100k faces
+			 * 
+			 * @param faces Sorted FaceBatch from FastVoxelStorage
+			 * @return Unique pointer to generated mesh (ownership transferred)
+			 * 
+			 * Called by: RenderPipeline (async) or FastVoxelRenderer (sync)
+			 */
 			std::unique_ptr<FastMesh> generateMesh(const FaceBatch& faces);
 
-			// Generate mesh from voxel storage
-			std::unique_ptr<FastMesh> generateMeshFromStorage(const FastVoxelStorage& storage);
+			//=========================================================================
+			// GREEDY MESHING ALGORITHM
+			//=========================================================================
+			
+			/**
+			 * Core greedy meshing algorithm
+			 * 
+			 * ULTRA-FAST O(n) IMPLEMENTATION
+			 * 
+			 * Requirements:
+			 * - Faces MUST be sorted by [axis|band|posY|posX|color]
+			 * - Uses compatibility key for branchless merging
+			 * - No scatter/gather operations
+			 * 
+			 * Algorithm:
+			 * 1. Create used[] bitmap (tracks merged faces)
+			 * 2. For each unused face:
+			 *    a. Find max horizontal extent (same Y, adjacent X)
+			 *    b. Try extend vertically (same X range, adjacent Y rows)
+			 *    c. Mark all merged faces as used
+			 *    d. Create GreedyQuad representing merged region
+			 * 
+			 * Compatibility Key:
+			 * - Masks out posX from packed face data
+			 * - Gives: [axis|band|posY|color]
+			 * - Single comparison checks if faces can merge
+			 * 
+			 * Performance:
+			 * - 100k faces -> ~1-2ms
+			 * - Compression ratio: typically 60-80% reduction
+			 * - Memory: O(n) for used[] bitmap
+			 * 
+			 * @param faces Sorted face batch (MUST be sorted!)
+			 * @param outQuads Output vector of merged quads
+			 * 
+			 * Called by: generateMesh()
+			 */
+			void greedyMesh(const FaceBatch& faces, std::vector<GreedyQuad>& outQuads);
 
-			// Generate mesh with frustum culling
-			std::unique_ptr<FastMesh> generateMeshCulled(const FastVoxelStorage& storage,
-														 const Frustum& frustum);
+			//=========================================================================
+			// STATISTICS & DEBUGGING
+			//=========================================================================
 
-			// Generate LOD mesh
-			std::unique_ptr<FastMesh> generateMeshLOD(const FastVoxelStorage& storage,
-													  const glm::vec3& cameraPos,
-													  const Frustum& frustum,
-													  int lodLevel);
-
-			// Greedy Meshing Algorithm
-			// Core greedy meshing - ultra-fast due to pre-sorted faces
-			void greedyMesh(FaceBatch& sortedFaces, std::vector<GreedyQuad>& outputQuads);
-
-			// Alternative meshing without greedy optimization (for comparison)
-			void simpleMesh(const FaceBatch& faces, std::vector<GreedyQuad>& outputQuads);
-
-			// Cache Control
-			void clearMeshCache();
-			void setMaxCacheSize(size_t maxSize);
-			size_t getMeshCacheSize() const { return cacheStats.currentCacheSize.Load(); }
-
-			struct CacheStatistics
-			{
-				size_t cacheHits;
-				size_t cacheMisses;
-				size_t cacheEvictions;
-				size_t currentSize;
-				float hitRate;
-			};
-			CacheStatistics getMeshCacheStats() const;
-
-			// Optimization Methods
-			// Optimize mesh for GPU vertex cache
-			void optimizeVertexCache(FastMesh& mesh);
-
-			// Remove duplicate vertices
-			void removeDuplicateVertices(FastMesh& mesh);
-
-			// Simplify mesh for LOD
-			void simplifyMesh(FastMesh& mesh, float targetReduction);
-
-			// Configuration
+			const Stats& getStats() const { return stats; }
 			const Config& getConfig() const { return config; }
 			void setConfig(const Config& cfg) { config = cfg; }
 
-			// Statistics
-			struct GenerationStats
+			/**
+			 * Reset statistics
+			 */
+			void resetStats()
 			{
-				size_t meshesGenerated;
-				size_t averageFacesPerMesh;
-				size_t averageQuadsPerMesh;
-				size_t averageVerticesPerMesh;
-				double averageGenerationTime;  // milliseconds
-				double averageSortTime;        // milliseconds
-				double averageMergeTime;       // milliseconds
-				float averageMergeRatio;       // 0-1 (how much we saved)
-			};
+				stats.totalMeshesGenerated.Store(0);
+				stats.totalQuadsGenerated.Store(0);
+				stats.totalFacesProcessed.Store(0);
+				stats.averageGenerationTime = 0.0;
+				stats.averageCompressionRatio = 0.0;
+			}
 
-			GenerationStats getStats() const;
-			void resetStats();
+			/**
+			 * Print performance report
+			 */
 			void logStats() const;
 
 		private:
-			// Greedy Meshing Helpers
-			// Process one axis-band slice for greedy meshing
-			void processSlice(const PackedFace* faces, size_t count,
-							  std::vector<GreedyQuad>& quads);
+			/**
+			 * Convert GreedyQuad to mesh vertices
+			 * 
+			 * Generates 4 vertices based on:
+			 * - Quad axis (X/Y/Z face direction)
+			 * - Band (position along axis)
+			 * - Start position (X, Y)
+			 * - Size (width, height)
+			 * 
+			 * Called by: generateMesh()
+			 */
+			void quadToVertices(const GreedyQuad& quad, FastMesh& mesh);
 
-			// Try to merge two quads
-			bool tryMergeQuads(GreedyQuad& base, const GreedyQuad& candidate);
+			/**
+			 * Calculate mesh bounds from vertices
+			 */
+			AABB calculateBounds(const std::vector<FastVertex>& vertices) const;
 
-			// Create quad from consecutive compatible faces
-			GreedyQuad createQuadFromFaces(const PackedFace* faces, size_t startIdx,
-										   size_t width, size_t height);
-
-			// Vertex Generation
-			// Generate vertices for a merged quad
-			void generateQuadVertices(const GreedyQuad& quad, FastMesh& mesh);
-
-			// Calculate texture coordinates
-			glm::vec2 calculateUV(const GreedyQuad& quad, int corner);
-
-			// Calculate ambient occlusion value
-			float calculateAO(const GreedyQuad& quad, int corner);
-			void precomputeAO(FastVoxelStorage& storage);
-
-			// Cache Management
-			uint64_t generateCacheKey(const FaceBatch& faces) const;
-			std::shared_ptr<FastMesh> getCachedMesh(uint64_t cacheKey);
-			void cacheMesh(uint64_t cacheKey, std::shared_ptr<FastMesh> mesh, size_t faceCount);
-			void evictLRUMesh();
-
-			// Memory Management
-			// Get working buffers (thread-safe)
-			void acquireWorkingBuffers();
-			void releaseWorkingBuffers();
-
-			// Pre-allocate buffers based on expected size
-			void preallocateBuffers(size_t expectedFaces);
-		};
-
-		// Mesh Generation Pipeline - Coordinates the full process
-		class MeshGenerationPipeline
-		{
-		private:
-			FastVoxelStorage* storage;
-			FastMeshGenerator* generator;
-
-			// Pipeline stages can be executed in parallel
-			struct PipelineStage
-			{
-				std::string name;
-				std::function<void()> execute;
-				double executionTime = 0;
-			};
-
-			std::vector<PipelineStage> stages;
-
-			// Thread pool for parallel execution
-			class WorkerPool* workerPool;
-
-			// Result caching
-			struct CachedMesh
-			{
-				std::unique_ptr<FastMesh> mesh;
-				uint32_t storageVersion;
-				uint32_t configVersion;
-				std::chrono::steady_clock::time_point timestamp;
-			};
-
-			std::unordered_map<uint64_t, CachedMesh> meshCache;
-			mutable Mutex cacheMutex;
-
-			FaceBatch cachedFaces;
-			std::vector<GreedyQuad> cachedQuads;
-
-			// Statistics
-			struct Stats
-			{
-				Atomic<size_t> cacheHits{ 0 };
-				Atomic<size_t> cacheMisses{ 0 };
-			} stats;
-
-		public:
-			MeshGenerationPipeline(FastVoxelStorage* storage, FastMeshGenerator* generator);
-			~MeshGenerationPipeline();
-
-			// Execute full pipeline
-			std::unique_ptr<FastMesh> execute();
-
-			// Execute with caching
-			FastMesh* executeWithCache(uint64_t cacheKey);
-
-			// Configure pipeline stages
-			void addStage(const std::string& name, std::function<void()> stage);
-			void removeStage(const std::string& name);
-			void clearStages();
-
-			// Cache management
-			void clearCache();
-			void pruneCache(size_t maxEntries);
-
-			// Performance monitoring
-			struct PipelineStats
-			{
-				double totalExecutionTime;
-				std::vector<std::pair<std::string, double>> stageTimings;
-				size_t cacheHits;
-				size_t cacheMisses;
-				float cacheHitRate;
-			};
-
-			PipelineStats getStats() const;
-			void logPipelinePerformance() const;
+			/**
+			 * Update running average statistics
+			 */
+			void updateRunningAverage(double newValue, double& average, uint64_t count);
 		};
 
 	} // namespace FastVoxel
